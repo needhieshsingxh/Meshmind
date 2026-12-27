@@ -3,7 +3,7 @@ import { missionInputSchema } from "../src/domain/mission";
 
 describe("mission requests", () => {
   it("keeps the existing fixture request backward compatible", () => {
-    expect(missionInputSchema.parse({})).toEqual({scenario:"normal", mode:"fixture", threshold:75});
+    expect(missionInputSchema.parse({})).toEqual({scenario:"normal", mode:"fixture", threshold:75, depth:"standard"});
   });
   it("accepts bounded scenarios and an integer threshold", () => {
     expect(missionInputSchema.safeParse({scenario:"bad-work", threshold:80}).success).toBe(true);

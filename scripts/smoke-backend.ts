@@ -20,7 +20,7 @@ async function call(path: string, method = "GET", body?: object, cookie = "", ov
 }
 function status(result: Result, code: number) { assert.equal(result.status, code, String(result.data.error ?? "unexpected_status")); }
 function resultRun(result: Result) {
-  const run = result.data.run as { id: string; version: number; state: string; reputation: { delta: number; agentId:string }[]; verification?: {pass: boolean}; reviews:{authorId:string;targetId:string;rating:number}[]; events:{kind:string;accepted:boolean;reason:string;evidence?:unknown;agentId?:string}[]; report?:unknown; scenario:string };
+  const run = result.data.run as { id: string; version: number; state: string; reputation: { delta: number; agentId:string }[]; verification?: {pass: boolean;checks:{field:string;pass:boolean}[]}; reviews:{authorId:string;targetId:string;rating:number}[]; events:{kind:string;accepted:boolean;reason:string;evidence?:unknown;agentId?:string}[]; report?:unknown; scenario:string; reviewedAt:string|null };
   assert.ok(run?.id); return run;
 }
 async function main() {
@@ -67,7 +67,7 @@ async function main() {
     status(await call("/api/runs", "POST", {scenario:"unknown"}, b), 400);
     for(const scenario of ["impersonation","fake-reviews","bad-work"] as const) {
       const before = (await call("/api/agents","GET",undefined,b)).data.agents as {id:string;reputation:number}[];
-      const started = await call("/api/runs","POST",{scenario},b); status(started,201);
+      const started = await call("/api/runs","POST",{scenario,depth:scenario==="bad-work"?"thorough":"standard"},b); status(started,201);
       let attack = resultRun(started); const attackPath="/api/runs/"+attack.id;
       status(await call(attackPath,"GET",undefined,a),404);
       for(let step=0;step<5&&["QUEUED","DISCOVERING","ANALYZING","VERIFYING"].includes(attack.state);step++){
@@ -82,6 +82,7 @@ async function main() {
       const after=(await call("/api/agents","GET",undefined,b)).data.agents as {id:string;reputation:number}[];
       if(scenario==="bad-work"){
         assert.equal(attack.verification?.pass,false);
+        assert.equal(attack.verification?.checks.length,9);
         assert.equal(attack.reputation.length,1);
         assert.equal(attack.reputation[0].delta,-15);
         assert.equal(after.find(agent=>agent.id===attack.reputation[0].agentId)?.reputation,35);
@@ -99,8 +100,22 @@ async function main() {
       status(await call(attackPath+"/step","POST",{version:attack.version},b),409);
       const persisted=resultRun(await call(attackPath,"GET",undefined,b));
       assert.deepEqual(persisted.reputation,attack.reputation);
+      status(await call(attackPath+"/review","POST",{},a),404);
+      const acknowledged=await call(attackPath+"/review","POST",{},b);status(acknowledged,200);
+      const reviewed=resultRun(acknowledged);assert.ok(reviewed.reviewedAt);
+      const duplicateReview=await call(attackPath+"/review","POST",{},b);status(duplicateReview,200);
+      assert.equal(resultRun(duplicateReview).reviewedAt,reviewed.reviewedAt);
+      assert.deepEqual(reviewed.reputation,attack.reputation);
       console.log("PASS: persistent "+scenario+" — stored evidence, no unintended credit.");
     }
+    const firstAgent=agents[0];
+    status(await call("/api/agents/"+firstAgent.id,"PATCH",{enabled:false},b),404);
+    status(await call("/api/agents/"+firstAgent.id,"PATCH",{enabled:false},a,"https://wrong-origin.invalid"),403);
+    const revoked=await call("/api/agents/"+firstAgent.id,"PATCH",{enabled:false},a);status(revoked,200);
+    assert.equal((revoked.data.agents as {id:string;enabled:boolean}[]).find(agent=>agent.id===firstAgent.id)?.enabled,false);
+    const restored=await call("/api/agents/"+firstAgent.id,"PATCH",{enabled:true},a);status(restored,200);
+    assert.equal((restored.data.agents as {id:string;enabled:boolean}[]).find(agent=>agent.id===firstAgent.id)?.enabled,true);
+    console.log("PASS: scoped access revocation, review acknowledgement and thorough checks.");
     status(await call("/api/session/logout", "POST", {}, a), 200);
     status(await call("/api/agents", "GET", undefined, a), 401);
     a = "";

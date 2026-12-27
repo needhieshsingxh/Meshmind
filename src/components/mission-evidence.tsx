@@ -8,7 +8,7 @@ import type { getRun, listAgents } from "@/server/runs";
 type Run = Awaited<ReturnType<typeof getRun>>;
 type Agent = Awaited<ReturnType<typeof listAgents>>[number];
 const verificationSchema = z.object({ pass: z.boolean(), checks: z.array(z.object({field:z.string(),pass:z.boolean()})), expected: reportSchema });
-const checkLabels: Record<string,string> = {threshold:"Threshold",students:"Student count",attended:"Attended days",eligible:"Eligible days",flaggedIds:"Below-threshold IDs",unknownIds:"Unknown attendance IDs",schema:"Report structure"};
+const checkLabels: Record<string,string> = {threshold:"Threshold",students:"Student count",attended:"Attended days",eligible:"Eligible days",flaggedIds:"Below-threshold IDs",unknownIds:"Unknown attendance IDs",schema:"Report structure",partition:"Independent row partition",uniqueIds:"Unique and disjoint IDs",denominator:"Denominator consistency"};
 export function MissionEvidence({run,agents}:{run:Run|null;agents:Agent[]}) {
   const parsed = reportSchema.safeParse(run?.report);
   const verification = verificationSchema.safeParse(run?.verification);

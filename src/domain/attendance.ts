@@ -42,7 +42,7 @@ export function analyzeAttendance(input: unknown, threshold = 75): AttendanceRep
 }
 
 // Independent implementation: never accept the analyst's denominator, threshold or flagged IDs as truth.
-export function verifyAttendance(input: unknown, submitted: unknown, threshold = 75) {
+export function verifyAttendance(input: unknown, submitted: unknown, threshold = 75, depth: "standard"|"thorough" = "standard") {
   const rows = validateDataset(input);
   thresholdSchema.parse(threshold);
   const expected: AttendanceReport = {
@@ -64,5 +64,17 @@ export function verifyAttendance(input: unknown, submitted: unknown, threshold =
     { field: "flaggedIds", pass: JSON.stringify([...actual.flaggedIds].sort()) === JSON.stringify(expected.flaggedIds) },
     { field: "unknownIds", pass: JSON.stringify([...actual.unknownIds].sort()) === JSON.stringify(expected.unknownIds) },
   ];
+  if(depth==="thorough"){
+    const known=rows.filter(row=>row.eligible>0);
+    // A third check independently partitions all known records by integer products.
+    const below=new Set(known.filter(row=>100*row.attended<threshold*row.eligible).map(row=>row.id));
+    const reported=new Set(actual.flaggedIds);
+    const unknown=new Set(actual.unknownIds);
+    checks.push(
+      {field:"partition",pass:known.every(row=>reported.has(row.id)===below.has(row.id))&&reported.size===below.size},
+      {field:"uniqueIds",pass:reported.size===actual.flaggedIds.length&&unknown.size===actual.unknownIds.length&&[...reported].every(id=>!unknown.has(id))},
+      {field:"denominator",pass:actual.attended<=actual.eligible&&actual.eligible===known.reduce((total,row)=>total+row.eligible,0)},
+    );
+  }
   return { pass: checks.every(check => check.pass), expected, actual, checks };
 }

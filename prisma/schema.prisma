@@ -86,6 +86,8 @@ model Run {
   leaseId        String?           @db.Uuid
   leaseUntil     DateTime?         @db.Timestamptz(3)
   liveAttempts   Int               @default(0)
+  depth          String            @default("standard") @db.VarChar(12)
+  reviewedAt     DateTime?         @db.Timestamptz(3)
   threshold      Int               @default(75)
   report         Json?
   verification   Json?

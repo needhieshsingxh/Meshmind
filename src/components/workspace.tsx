@@ -2,8 +2,10 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ArrowUpRight, Check, X } from "lucide-react";
+import { ArrowUpRight, Check, X, Network, FlaskConical, Users, History, Inbox, Database, ShieldCheck, Settings2, ChartNoAxesCombined, Download } from "lucide-react";
 import { Brand } from "./brand";
+import { PreferenceControls,usePreferences } from "./preferences";
+import { AgentDirectory,DataQuality,Decisions,MissionComposer,ResultTools } from "./customer-tools";
 import { MissionEvidence } from "./mission-evidence";
 import { scenarioLabels, scenarioDescriptions, type Scenario } from "@/domain/mission";
 import type { getRun, listAgents, listRuns } from "@/server/runs";
@@ -33,7 +35,7 @@ class RequestError extends Error {
       : messages[code] ?? code.replaceAll("_", " "));
   }
 }
-async function request<T>(path: string, options?: { method?: "GET" | "POST"; body?: object; signal?: AbortSignal }): Promise<T> {
+async function request<T>(path: string, options?: { method?: "GET" | "POST" | "PATCH"; body?: object; signal?: AbortSignal }): Promise<T> {
   const response = await fetch(path, {
     method: options?.method ?? "GET", cache: "no-store", signal: options?.signal,
     ...(options?.body !== undefined ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(options.body) } : {}),
@@ -45,6 +47,9 @@ async function request<T>(path: string, options?: { method?: "GET" | "POST"; bod
 function friendly(error: unknown) { return error instanceof Error ? error.message : "Unexpected error"; }
 
 export function Workspace() {
+  const {t}=usePreferences();
+  const [tab,setTab]=useState<"mission"|"directory"|"lab"|"history"|"decisions"|"data"|"privacy"|"settings">("mission");
+  const [depth,setDepth]=useState<"standard"|"thorough">("standard");
   const [session, setSession] = useState<"loading" | "guest" | "active">("loading");
   const [accessCode, setAccessCode] = useState("");
   const [agents, setAgents] = useState<Agent[]>([]);
@@ -132,11 +137,11 @@ export function Workspace() {
     } catch (err) { setFailure(err); }
     finally { setBusy(false); }
   }
-  async function startRun(scenario:Scenario="normal") {
+  async function startRun(scenario:Scenario="normal",selectedThreshold=threshold) {
     setBusy(true); setError(""); setPaused(false);
     try {
-      const result = await request<{ run: Run }>("/api/runs", { method: "POST", body: { scenario, mode:scenario==="normal"?mode:"fixture", threshold } });
-      setRun(result.run);
+      const result = await request<{ run: Run }>("/api/runs", { method: "POST", body: { scenario, mode:scenario==="normal"?mode:"fixture", threshold:selectedThreshold, depth } });
+      setRun(result.run); setTab("mission");
       await refreshLists();
     } catch (err) { setFailure(err); }
     finally { setBusy(false); }
@@ -151,8 +156,9 @@ export function Workspace() {
     finally { setStopping(false); }
   }
   async function selectRun(id: string) {
+    if(run&&active(run.state)&&run.id!==id){setError("Stop or finish the active mission before opening a different run.");return;}
     setBusy(true); setError(""); setPaused(false);
-    try { const result = await request<{ run: Run }>("/api/runs/" + id); setRun(result.run); }
+    try { const result = await request<{ run: Run }>("/api/runs/" + id); setRun(result.run); setTab("mission"); }
     catch (err) { setFailure(err); }
     finally { setBusy(false); }
   }
@@ -160,19 +166,35 @@ export function Workspace() {
     setBusy(true); setPaused(true);
     try {
       await request("/api/session/logout", { method: "POST", body: {} });
-      setSession("guest"); setRun(null); setAgents([]); setHistory([]); setSelectedAgent(null); setMode("fixture");
+      setSession("guest"); setRun(null); setAgents([]); setHistory([]); setSelectedAgent(null); setMode("fixture"); setTab("mission");
     } catch (err) { setFailure(err); }
     finally { setBusy(false); }
   }
 
-  const hasActive = !!(run && active(run.state)) || history.some(item=>active(item.state));
+  async function toggleAgent(id:string,enabled:boolean){
+    if(!enabled&&!window.confirm("Revoke this agent's access to future missions in this session?"))return;
+    setBusy(true);setError("");
+    try{const result=await request<{agents:Agent[]}>("/api/agents/"+id,{method:"PATCH",body:{enabled}});setAgents(result.agents);}
+    catch(err){setFailure(err)}finally{setBusy(false)}
+  }
+  async function acknowledge(id:string){
+    setBusy(true);setError("");
+    try{const result=await request<{run:Run}>("/api/runs/"+id+"/review",{method:"POST",body:{}});if(run?.id===id)setRun(result.run);await refreshLists();}
+    catch(err){setFailure(err)}finally{setBusy(false)}
+  }
+  function exportEvidence(){
+    if(!run)return;
+    const blob=new Blob([JSON.stringify({project:"Meshmind",syntheticOnly:true,...run},null,2)],{type:"application/json"});
+    const url=URL.createObjectURL(blob);const link=document.createElement("a");link.href=url;link.download="meshmind-"+run.id.slice(0,8)+".json";link.click();URL.revokeObjectURL(url);
+  }
+  const hasActive = !!(run && active(run.state)) || history.some(item=>active(item.state)&&item.id!==run?.id);
   const assigned = run?.assignments ?? [];
   const delegated = run?.events.some(event => event.kind === "delegate" && event.accepted) ?? false;
   const submitted = run?.events.some(event => event.kind === "submit_report" && event.accepted) ?? false;
   const agent = agents.find(item => item.id === selectedAgent) ?? agents.find(item => item.id === assigned[0]?.agentId) ?? agents[0];
   return <>
-    <header className="site-header app-bar"><Brand/><nav aria-label="Workspace navigation"><Link href="/preview">Fixture preview</Link>{session === "active" && <button onClick={logout} disabled={busy}>End session</button>}</nav></header>
-    <main className="workspace-page">
+    <header className="site-header app-bar"><Brand/><nav aria-label="Workspace navigation"><Link href="/preview">{t("Fixture preview","नमूना डेटा")}</Link><PreferenceControls/>{session === "active" && <button onClick={logout} disabled={busy}>{t("End session","सत्र समाप्त करें")}</button>}</nav></header>
+    <main className={"workspace-page "+(session==="active"?"workspace-shell":"")}>
       {session === "loading" ? <p aria-live="polite">Checking demo session…</p> : session === "guest" ? <section className="guest-panel">
         <p className="eyebrow">Controlled synthetic demo</p><h1>Enter the workspace.</h1>
         <p className="intro">A temporary, isolated demo session. Use the access code configured by the project owner; no personal information or regular account password is needed.</p>
@@ -180,23 +202,39 @@ export function Workspace() {
         {error && <p className="workspace-error guest-error" role="alert">{error}</p>}
         <Link className="text-link" href="/preview">Continue to the read-only preview instead <ArrowUpRight size={15} aria-hidden="true"/></Link>
       </section> : <>
-        <div className="workspace-title"><div><p className="eyebrow">{run?.mode==="live"?"Live Groq analyst":"Persistent fixture mode"}</p><h1>Mission control</h1><p className="muted">{run?scenarioLabels[run.scenario as Scenario]:"Synthetic attendance analysis"} · {run?.threshold??threshold}% threshold</p></div><div className="workspace-actions">
-          {run && active(run.state) ? <><button className="secondary-button stop-button" onClick={stopRun} disabled={stopping}>{stopping ? "Stopping…" : "Stop mission"}</button>{paused && <button className="primary-button" onClick={() => { setError(""); setPaused(false); }}>Resume</button>}</> : <button className="primary-button" onClick={()=>startRun()} disabled={busy || history.some(item => active(item.state) && item.id !== run?.id)}>Start mission <ArrowUpRight size={16} aria-hidden="true"/></button>}
+        <aside className="workspace-sidebar"><div className="sidebar-brand"><span>WORKSPACE</span><strong>{t("Mission network","मिशन नेटवर्क")}</strong></div><nav aria-label="Workspace sections">{([
+          ["mission","Mission control","मिशन नियंत्रण",Network],["directory","Agent directory","एजेंट निर्देशिका",Users],["lab","Attack Lab","सुरक्षा प्रयोगशाला",FlaskConical],["history","Run history","मिशन इतिहास",History],["decisions","Decision inbox","निर्णय इनबॉक्स",Inbox],["data","Data quality","डेटा गुणवत्ता",Database],["privacy","Privacy center","गोपनीयता केंद्र",ShieldCheck],["settings","Preferences","प्राथमिकताएं",Settings2]
+        ] as const).map(([key,en,hi,Icon])=><button key={key} aria-current={tab===key?"page":undefined} className={tab===key?"sidebar-current":""} onClick={()=>setTab(key)}><Icon size={17}/><span>{t(en,hi)}</span>{key==="decisions"&&history.some(item=>(item.state==="REJECTED"||item.state==="FAILED")&&!item.reviewedAt)&&<i/>}</button>)}</nav><div className="sidebar-footer"><span className="success">●</span> {t("Isolated demo session","सुरक्षित डेमो सत्र")}<small>{agents.filter(agent=>agent.enabled).length} {t("enabled agents","सक्रिय एजेंट")}</small></div></aside>
+        <div className="workspace-content">
+        {error&&<p className="workspace-error" role="alert">{error}</p>}
+        {tab!=="mission"&&hasActive&&<div className="active-notice"><span>A mission is active in this session.</span><button className="compact-button" onClick={()=>setTab("mission")}>View mission</button></div>}
+        {tab==="mission"&&<>
+        <div className="workspace-title"><div><p className="eyebrow">{run?.mode==="live"?"Live Groq analyst":"Persistent fixture mode"}</p><h1>{t("Mission control","मिशन नियंत्रण")}</h1><p className="muted">{run?scenarioLabels[run.scenario as Scenario]:"Synthetic attendance analysis"} · {run?.threshold??threshold}% threshold</p></div><div className="workspace-actions">
+          {run && active(run.state) ? <><button className="secondary-button stop-button" onClick={stopRun} disabled={stopping}>{stopping ? "Stopping…" : "Stop mission"}</button>{paused && <button className="primary-button" onClick={() => { setError(""); setPaused(false); }}>Resume</button>}</> : run&&<button className="secondary-button" onClick={exportEvidence}><Download size={16}/> Export evidence</button>}
         </div></div>
-        <section className="mission-config" aria-label="Mission settings"><div><label htmlFor="mission-threshold">Attendance threshold</label><div className="threshold-field"><input id="mission-threshold" type="number" min={1} max={100} value={threshold} disabled={hasActive} onChange={e=>setThreshold(Math.max(1,Math.min(100,Math.floor(Number(e.target.value)||1))))}/><span>%</span></div></div><div><label htmlFor="mission-mode">Analyst execution</label><select id="mission-mode" value={mode} disabled={hasActive} onChange={e=>setMode(e.target.value==="live"?"live":"fixture")}><option value="fixture">Deterministic fixture</option><option value="live" disabled={!live.enabled}>Live Groq {live.enabled?live.model:"(not enabled)"}</option></select></div><p className="muted">Only synthetic records. Both modes use independent verification.</p></section>
-        <section className="attack-lab" aria-label="Attack lab"><div className="section-heading"><div><h2>Attack Lab</h2><p className="muted">Run bounded tests against your isolated agent registry.</p></div><span className="lab-label">Synthetic only</span></div><div className="attack-options">{(Object.keys(scenarioDescriptions) as Exclude<Scenario,"normal">[]).map(scenario=><article key={scenario}><h3>{scenarioLabels[scenario]}</h3><p>{scenarioDescriptions[scenario]}</p><button className="secondary-button" disabled={busy||hasActive} onClick={()=>startRun(scenario)}>Run test <ArrowUpRight size={14}/></button></article>)}</div></section>
+        <MissionComposer threshold={threshold} setThreshold={setThreshold} mode={mode} setMode={setMode} depth={depth} setDepth={setDepth} live={live} disabled={busy||hasActive} onStart={value=>startRun("normal",value)} lastRun={run}/>
         <p className="run-state" role="status">{run ? run.state.toLowerCase().replaceAll("_", " ") : "No mission started"} {run && <code>· {run.id.slice(0, 8)} · v{run.version}</code>}</p>
         <div className="mission-layout">
-          <section className="mission-canvas" aria-label="Discovered agents"><div className="mission-grid" aria-hidden="true"/><div className="mission-roles">{["PLANNER", "ANALYST", "VERIFIER"].map((role, index) => {
+          <section className="mission-canvas" aria-label="Discovered agents"><div className="canvas-header"><span>Agent network</span><span>{assigned.length}/3 assigned</span></div><div className="mission-grid" aria-hidden="true"/><div className="mission-roles">{["PLANNER", "ANALYST", "VERIFIER"].map((role, index) => {
             const member = assigned.find(a => a.role === role);
-            return <div key={role} className="mission-role-slot">{index > 0 && <span className={"mission-edge " + ((index === 1 ? delegated : submitted) ? "edge-recorded" : "")} aria-label={(index === 1 ? delegated : submitted) ? (index === 1 ? "Delegation recorded" : "Report submitted") : undefined}><span>{index === 1 && delegated ? "Delegated" : index === 2 && submitted ? "Report" : ""}</span></span>}<button disabled={!member} onClick={() => member && setSelectedAgent(member.agentId)} className={"mission-node" + (member?.agentId === agent?.id ? " node-selected" : "")}><span className="mission-orb" aria-hidden="true"/><strong>{member?.agent.name ?? "Pending"}</strong><small>{role.toLowerCase()}</small></button></div>;
+            return <div key={role} className="mission-role-slot">{index > 0 && <span className={"mission-edge " + ((index === 1 ? delegated : submitted) ? "edge-recorded" : "")} aria-label={(index === 1 ? delegated : submitted) ? (index === 1 ? "Delegation recorded" : "Report submitted") : undefined}><span>{index === 1 && delegated ? "Delegated" : index === 2 && submitted ? "Report" : ""}</span></span>}<button disabled={!member} onClick={() => member && setSelectedAgent(member.agentId)} className={"mission-node" + (member?.agentId === agent?.id ? " node-selected" : "")}><span className="mission-orb" aria-hidden="true">{index===0?<Network size={25}/>:index===1?<ChartNoAxesCombined size={25}/>:<ShieldCheck size={25}/>}</span><strong>{member?.agent.name ?? "Pending"}</strong><small>{role.toLowerCase()}</small></button></div>;
           })}</div><p className="canvas-caption">{assigned.length ? "Selected from your session registry" : "Start a mission to discover the agents automatically."}</p></section>
           <aside className="mission-inspector"><h2>Agent inspector</h2>{agent ? <><h3>{agent.name}</h3><p className="muted">{agent.ownerLabel}</p><dl><dt>Reputation</dt><dd>{agent.reputation}/100</dd><dt>Capabilities</dt><dd>{agent.capabilities.join(", ")}</dd><dt>Permissions</dt><dd>{agent.permissions.join(", ")}</dd><dt>Public key fingerprint</dt><dd className="fingerprint">{agent.fingerprint}</dd><dt>Registry state</dt><dd>{agent.enabled ? "Enabled" : "Disabled"}</dd>{assigned.find(a => a.agentId === agent.id) && <><dt>Selection rationale</dt><dd>{assigned.find(a => a.agentId === agent.id)?.reason}</dd></>}</dl></> : <p>No registry loaded.</p>}<div className="agent-selectors">{agents.map(item => <button key={item.id} className={item.id === agent?.id ? "agent-current" : ""} onClick={() => setSelectedAgent(item.id)}>{item.name}</button>)}</div></aside>
         </div>
         <div className="mission-detail-grid"><section className="pane"><h2>Action history</h2>{run?.events.length ? <ol className="event-list">{run.events.map(event => <li key={event.id}><span className={event.accepted ? "success" : "danger"}>{event.accepted ? <Check size={16} aria-hidden="true"/> : <X size={16} aria-hidden="true"/>}</span><div><strong>{event.kind.replaceAll("_", " ")}</strong><p>{event.reason}</p><time>{new Date(String(event.createdAt)).toLocaleTimeString()}</time>{event.envelope && <details><summary>Signature and evidence</summary><pre>{JSON.stringify({ envelope: event.envelope, evidence: event.evidence }, null, 2)}</pre></details>}</div></li>)}</ol> : <p className="muted">Events appear as the actual mission advances.</p>}</section>
-          <section className="pane"><h2>Mission evidence</h2><MissionEvidence run={run} agents={agents}/><h3 className="history-heading">Session missions</h3>{history.length ? <div className="history-list">{history.map(item => <button key={item.id} disabled={busy || item.id === runId} onClick={() => selectRun(item.id)}><span>{scenarioLabels[item.scenario as Scenario]} <code>{item.id.slice(0, 8)}</code></span><span>{item.id === runId ? state : item.state}</span></button>)}</div> : <p className="muted">No past missions.</p>}</section></div>
+          <section className="pane"><h2>{t("Mission evidence","मिशन साक्ष्य")}</h2><MissionEvidence run={run} agents={agents}/>{run?.discovery&&<details><summary>Discovery candidate ranking and rejection reasons</summary><pre>{JSON.stringify(run.discovery,null,2)}</pre></details>}</section></div>
+        <ResultTools key={run?.id} run={run}/>
+        </>}
+        {tab==="lab"&&<section className="customer-panel attack-lab" aria-label="Attack lab"><div className="section-heading"><div><h2>{t("Attack Lab","सुरक्षा प्रयोगशाला")}</h2><p className="muted">Run bounded tests against your isolated agent registry. A successful defense intentionally rejects the attack.</p></div><span className="lab-label">Synthetic only</span></div><div className="attack-options">{(Object.keys(scenarioDescriptions) as Exclude<Scenario,"normal">[]).map(scenario=><article key={scenario}><div className="attack-symbol"><FlaskConical size={25}/></div><h3>{scenarioLabels[scenario]}</h3><p>{scenarioDescriptions[scenario]}</p><button className="secondary-button" disabled={busy||hasActive} onClick={()=>startRun(scenario)}>Run test <ArrowUpRight size={14}/></button></article>)}</div><h3 className="history-heading">Previous security runs</h3>{history.filter(item=>item.scenario!=="normal").map(item=><button className="history-row" disabled={busy||hasActive} key={item.id} onClick={()=>selectRun(item.id)}><span>{scenarioLabels[item.scenario as Scenario]}</span><span>{item.state} · {item.id.slice(0,8)}</span></button>)}</section>}
+        {tab==="directory"&&<AgentDirectory agents={agents} onToggle={toggleAgent} disabled={busy||hasActive}/>}
+        {tab==="history"&&<section className="customer-panel"><h2>{t("Run history","मिशन इतिहास")}</h2><p className="muted">Your isolated mission records; select a completed run to inspect the evidence.</p>{history.length?<div className="table-wrap"><table><thead><tr><th>Mission</th><th>Mode</th><th>Status</th><th>Threshold</th><th>Created</th></tr></thead><tbody>{history.map(item=><tr key={item.id}><td><button className="table-link" disabled={busy||hasActive&&item.id!==run?.id} onClick={()=>selectRun(item.id)}>{scenarioLabels[item.scenario as Scenario]}<small>{item.id.slice(0,8)}</small></button></td><td>{item.mode}</td><td>{item.state}</td><td>{item.threshold}%</td><td>{new Date(String(item.createdAt)).toLocaleString()}</td></tr>)}</tbody></table></div>:<p className="muted">No past missions.</p>}</section>}
+        {tab==="decisions"&&<Decisions history={history} onOpen={selectRun} onReview={acknowledge} busy={busy}/>}
+        {tab==="data"&&<DataQuality/>}
+        {tab==="privacy"&&<section className="customer-panel"><h2>{t("Privacy center","गोपनीयता केंद्र")}</h2><p className="muted">This demo uses isolated, synthetic data. No browser access to database credentials or private keys.</p><div className="privacy-layout"><article><h3>Data access</h3><p>Selected run: {run?.id.slice(0,8)??"none"}</p><ul className="result-checks">{run?.events.filter(event=>["delegate","submit_report","verify_report","inference_started","inference_finished"].includes(event.kind)).map(event=><li key={event.id}><ShieldCheck size={16}/><span>{event.kind.replaceAll("_"," ")} · {event.reason}</span></li>)}</ul><p className="muted">Live mode sends only the synthetic fixture and threshold to the configured Groq endpoint. Typed instructions and voice transcripts stay in the browser.</p></article><article><h3>Agent access</h3>{agents.map(item=><div className="privacy-agent" key={item.id}><span>{item.name} <small>{item.permissions.join(", ")||"no permissions"}</small></span><button className="compact-button" disabled={busy||hasActive} onClick={()=>toggleAgent(item.id,!item.enabled)}>{item.enabled?"Revoke":"Restore"}</button></div>)}{hasActive&&<p className="muted">Stop the active mission before changing agent access.</p>}</article></div><button className="secondary-button" onClick={logout} disabled={busy}>End this session</button></section>}
+        {tab==="settings"&&<section className="customer-panel"><h2>{t("Preferences","प्राथमिकताएं")}</h2><p className="muted">Appearance and language are stored on this device. Choose verification depth and analyst mode in the mission composer.</p><div className="settings-row"><div><h3>Appearance and language</h3><p>English / हिंदी · dark / light</p></div><PreferenceControls/></div><div className="settings-row"><div><h3>Live inference</h3><p>{live.enabled?live.model+" · enabled by owner":"Not enabled. Fixture mode remains available."}</p></div><span className={live.enabled?"success":"muted"}>{live.enabled?"Available":"Disabled"}</span></div><details open><summary>Contextual help</summary><p>Discover selects enabled agents with the required capability and permission. Reports are independently checked before reputation is credited. Attack Lab uses synthetic identities; rejected tests are expected when defenses pass. The decision inbox records acknowledgement only.</p></details></section>}
+        </div>
       </>}
-      {error && session !== "guest" && <p className="workspace-error" role="alert">{error}</p>}
+      {error && session === "loading" && <p className="workspace-error" role="alert">{error}</p>}
     </main>
   </>;
 }

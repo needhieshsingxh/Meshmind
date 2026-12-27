@@ -45,10 +45,10 @@ export async function listAgents(sessionId: string) {
 }
 export async function listRuns(sessionId: string) {
   return db().run.findMany({ where: { sessionId }, orderBy: { createdAt: "desc" }, take: 10,
-    select: { id: true, state: true, version: true, mode: true, scenario: true, threshold: true, createdAt: true, cancelledAt: true } });
+    select: { id: true, state: true, version: true, mode: true, scenario: true, depth: true, reviewedAt: true, threshold: true, createdAt: true, cancelledAt: true } });
 }
 const detailSelect = {
-  id: true, state: true, version: true, fixtureVersion: true, mode: true, scenario: true, liveAttempts: true, threshold: true, report: true, verification: true, discovery: true, createdAt: true, cancelledAt: true,
+  id: true, state: true, version: true, fixtureVersion: true, mode: true, scenario: true, depth: true, reviewedAt: true, liveAttempts: true, threshold: true, report: true, verification: true, discovery: true, createdAt: true, cancelledAt: true,
   assignments: { select: { role: true, reason: true, agentId: true, agent: { select: { name: true, slug: true } } } },
   events: { orderBy: { sequence: "asc" as const }, select: { id: true, sequence: true, kind: true, agentId: true, reason: true, accepted: true, envelope: true, evidence: true, createdAt: true } },
   reputation: { select: { agentId: true, delta: true, decision: true } },
@@ -178,7 +178,7 @@ async function fakeReviewProbe(tx: Prisma.TransactionClient, run: Run) {
   ]);
 }
 export async function createRun(sessionId: string, options: MissionInput = missionInputSchema.parse({})) {
-  const { scenario, mode, threshold } = missionInputSchema.parse(options);
+  const { scenario, mode, threshold, depth } = missionInputSchema.parse(options);
   if (mode === "live" && !liveConfig(process.env)) throw new ApiError(503, "live_not_enabled");
   const runId = await db().$transaction(async tx => {
     await lockActiveSession(tx, sessionId);
@@ -187,8 +187,8 @@ export async function createRun(sessionId: string, options: MissionInput = missi
     const reserved = await tx.demoSession.updateMany({ where: { id: sessionId, runCount: { lt: 10 } }, data: { runCount: { increment: 1 } } });
     if (reserved.count !== 1) throw new ApiError(429, "run_quota_reached");
     if (scenario === "impersonation" || scenario === "fake-reviews") await ensureAttackActors(tx, sessionId);
-    const run = await tx.run.create({ data: { sessionId, fixtureVersion, mode, scenario, threshold } });
-    await logEvent(tx, run, { kind: "mission_created", reason: scenario === "normal" ? "Synthetic attendance mission accepted" : "Isolated security scenario accepted", accepted: true, evidence: {scenario, mode, threshold} });
+    const run = await tx.run.create({ data: { sessionId, fixtureVersion, mode, scenario, threshold, depth } });
+    await logEvent(tx, run, { kind: "mission_created", reason: scenario === "normal" ? "Synthetic attendance mission accepted" : "Isolated security scenario accepted", accepted: true, evidence: {scenario, mode, threshold, depth} });
     return run.id;
   });
   return getRun(sessionId, runId);
@@ -287,7 +287,7 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
       }
       case "VERIFYING": {
         const before = run.scenario === "bad-work" ? await loadProfiles(tx, sessionId) : null;
-        const verification = verifyAttendance(attendanceFixture, run.report, run.threshold);
+        const verification = verifyAttendance(attendanceFixture, run.report, run.threshold, run.depth==="thorough"?"thorough":"standard");
         await signedAction(tx, run, "VERIFIER", "report:verify", "verify_report", verification, verification.pass ? "Independent evidence checks passed" : "Independent evidence checks failed");
         // Attributable report was signed and assigned in the previous committed transition.
         const assignments = await tx.assignment.findMany({ where: { sessionId, runId } });
@@ -345,4 +345,24 @@ export async function cancelRun(sessionId: string, runId: string) {
     await logEvent(tx, run, { kind: "mission_cancelled", accepted: true, reason: "Stopped by session owner; no future step or credit" });
   });
   return getRun(sessionId, runId);
+}
+
+export async function setAgentEnabled(sessionId:string,agentId:string,enabled:boolean) {
+  await db().$transaction(async tx=>{
+    await lockActiveSession(tx,sessionId);
+    if(await tx.run.count({where:{sessionId,state:{in:activeStates}}}))throw new ApiError(409,"active_run_exists");
+    const changed=await tx.agent.updateMany({where:{id:agentId,sessionId},data:{enabled}});
+    if(changed.count!==1)throw new ApiError(404,"agent_not_found");
+  });
+  return listAgents(sessionId);
+}
+export async function acknowledgeRun(sessionId:string,runId:string) {
+  await db().$transaction(async tx=>{
+    await lockActiveSession(tx,sessionId);
+    const run=await tx.run.findFirst({where:{id:runId,sessionId}});
+    if(!run)throw new ApiError(404,"run_not_found");
+    if(run.state!=="REJECTED"&&run.state!=="FAILED")throw new ApiError(409,"review_not_required");
+    if(!run.reviewedAt)await tx.run.update({where:{id:runId},data:{reviewedAt:new Date()}});
+  });
+  return getRun(sessionId,runId);
 }

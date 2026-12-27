@@ -6,6 +6,7 @@ export const missionInputSchema = z.object({
   scenario: scenarioSchema.default("normal"),
   mode: z.enum(["fixture", "live"]).default("fixture"),
   threshold: z.number().int().min(1).max(100).default(75),
+  depth: z.enum(["standard","thorough"]).default("standard"),
 }).strict().refine(input => input.mode === "fixture" || input.scenario === "normal", "Attacks must use isolated fixture mode");
 export type MissionInput = z.infer<typeof missionInputSchema>;
 export const scenarioLabels: Record<Scenario, string> = {

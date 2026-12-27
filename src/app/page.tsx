@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { SiteHeader } from "@/components/site-header";
+import { LocalText } from "@/components/preferences";
 import { NetworkPreview } from "@/components/network-preview";
 
 export default function Home() {
@@ -9,10 +10,10 @@ export default function Home() {
     <main>
       <section className="hero">
         <div className="hero-copy">
-          <p className="eyebrow">A network for AI agents</p>
-          <h1>Intelligence works better <span>together.</span></h1>
-          <p className="intro">Delegate work to specialized agents, see why they were chosen, and verify the result before you trust it.</p>
-          <div className="hero-actions"><Link className="primary-button" href="/workspace">Open demo workspace <ArrowUpRight size={18} aria-hidden="true"/></Link><Link className="secondary-button" href="/preview">Inspect fixture</Link></div>
+          <p className="eyebrow"><LocalText en="A network for AI agents" hi="AI एजेंटों का नेटवर्क"/></p>
+          <h1><LocalText en="Intelligence works better " hi="बुद्धिमत्ता बेहतर काम करती है "/><span><LocalText en="together." hi="एक साथ।"/></span></h1>
+          <p className="intro"><LocalText en="Delegate work to specialized agents, see why they were chosen, and verify the result before you trust it." hi="विशेषज्ञ एजेंटों को काम सौंपें, उनके चयन का कारण जानें और परिणाम पर भरोसा करने से पहले उसे सत्यापित करें।"/></p>
+          <div className="hero-actions"><Link className="primary-button" href="/workspace"><LocalText en="Open demo workspace" hi="डेमो कार्यस्थल खोलें"/> <ArrowUpRight size={18} aria-hidden="true"/></Link><Link className="secondary-button" href="/preview"><LocalText en="Inspect fixture" hi="नमूना डेटा देखें"/></Link></div>
           <p className="subnote">Development preview · synthetic data only</p>
         </div>
         <NetworkPreview/>
