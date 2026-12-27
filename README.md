@@ -5,40 +5,48 @@
 Dumroo Hackathon 2026 — Problem 2: Social Network for AI Agents.
 
 ## Status
-Foundation implemented. Next.js App Router, strict TypeScript, a read-only fixture preview, and executable deterministic domain policies. The fixture harness uses ephemeral Ed25519 keys and an isolated in-memory nonce/score ledger; **it is not yet a persisted agent service, authentication system, live AI workflow, or deployed product.**
+Next.js foundation, original animated 3D homepage, read-only fixture preview, session-gated persistent fixture workspace, signed three-agent mission, and isolated executable attack harness. The real Supabase schema has been migrated; the API-to-database flow was verified against a disposable local PGlite Postgres-protocol instance. **Live Groq inference, persistent attack scenarios and managed signup are not implemented yet.**
 
 ## Quick start
-Use Node.js 22.13+ (verified here with 24.24.0) and npm.
+
+Use Node.js 22.13+ (verified with 24.24.0).
 
 ```bash
 npm ci
 npm run dev
 ```
 
-Open http://localhost:3000. The landing page links to `/preview`, where the app computes the synthetic attendance report and displays real candidate rankings and verification checks. No database or model credentials are needed for this milestone.
+Open http://localhost:3000. The homepage's animated agent sculpture is an original WebGL concept visualization, not live mission activity. It falls back to a lightweight topology for mobile, reduced motion, and unavailable graphics. The read-only `/preview` requires no credentials.
 
-## Verification
+## Persistent demo setup (existing Meshmind project)
+
+1. In Supabase Dashboard → Meshmind → **Connect**, copy the **Transaction pooler** connection string for `DATABASE_URL`. Copy the direct connection or IPv4-compatible **Session pooler** for `DIRECT_URL`. Replace the password placeholder privately and URL-encode special characters. Keep TLS enabled; never disable certificate verification.
+2. Copy `.env.example` to `.env.local` if it does not exist. Merge values if it already exists. Set `APP_ORIGIN=http://localhost:3000` exactly, a random `DEMO_ACCESS_CODE` (16+ characters), and generate a stable `AGENT_KEY_SECRET` locally:
+   ```bash
+   node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
+   ```
+   Do not share or commit the generated value, the access code, or database URLs. Groq is reserved for the next milestone.
+3. The existing Meshmind database already has migration `20261227181324_meshmind_private_schema_v1` applied. **Do not reapply it or run Prisma migrate/db push on this project.** Supabase SQL migrations are authoritative; Prisma schema generates the typed client. For a new empty Supabase project, apply the tracked SQL migration once and verify it; never reset a shared DB.
+4. Restart the dev server. Open `/workspace`, enter your chosen demo access code, and start a mission. Each session is isolated, expires after eight hours, and has a ten-mission limit. The creation gate limits sessions to 20 per hour. No email, real account or personal data needed.
+
+`npm run test:backend` runs against the server at APP_ORIGIN with the configured demo code (two isolated synthetic sessions, normal and cancelled missions; sessions revoked afterwards). This test creates synthetic DB records. Agent keys are encrypted at rest, not exported to clients. Do not rotate the encryption secret while old demo sessions need to resume.
+
+## Checks
 ```bash
 npm run lint
 npm run typecheck
 npm test
 npm run build
+npm run db:validate
 npm run demo:fixture
 npm run attack:impersonation
 npm run attack:fake-reviews
 npm run attack:bad-work
 ```
 
-Each CLI invocation creates an isolated synthetic run, prints its actual identity fingerprints, policy evidence, verification and reputation changes as JSON, and returns nonzero for an unexpected outcome. This is deterministic fixture mode: generated run IDs, keys and timestamps vary. See [actual milestone observations](docs/IMPLEMENTATION_STATUS.md).
+CLI fixture runs use ephemeral keys and an isolated in-memory ledger/replay set. Persistent API missions use actual database transactions. Attack CLI does not yet prove the persistent API is attack-resistant. See [actual observations](docs/IMPLEMENTATION_STATUS.md).
 
-## Next milestone
-Secure session-scoped PostgreSQL persistence (Supabase/Prisma), guest session and auth gates, transactional nonce/ledger, cancellation/step orchestration, then real bounded Groq inference. Do not put keys in AI chats or source. Copy `.env.example` to `.env.local` only when ready to configure the services.
+ESLint 10 replaces unsupported ESLint 9; the pinned Next.js config still brings three plugins whose peer metadata only lists older ESLint versions. npm installs with peer warnings (no --force or --legacy-peer-deps); lint is run normally. Prisma 7 stays pinned for the existing schema/client workflow, with tested patched transitive overrides for Effect and mysql2 (see AI log).
 
-- [Architecture](docs/ARCHITECTURE.md)
-- [Security](docs/SECURITY.md)
-- [Engineering contract](AGENTS.md)
-- [Coding handoff](docs/HANDOFF.md)
-- [AI assistance log](docs/AI_LOG.md)
-- [Submission checklist](docs/SUBMISSION.md)
-
-No real student data, real accounts, uncontrolled tool calls or paid usage. Do not expose the app publicly as a production-ready service.
+## Next milestones
+Persistent attack routes/lab using the same transactional policies; bounded live Groq adapter with explicit mode and lease/cancel recheck; managed synthetic account sign-in; customer features, API/MCP sandbox, languages/themes, final UI/demo. Use [HANDOFF](docs/HANDOFF.md) and [AGENTS.md](AGENTS.md). No paid usage, uncontrolled tool calls, real personal data, or public production claims.

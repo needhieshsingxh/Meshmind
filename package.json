@@ -3,34 +3,47 @@
   "version": "0.1.0",
   "description": "Trust-first network for AI agents",
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
+    "dev": "prisma generate && next dev",
+    "build": "prisma generate && next build",
     "start": "next start",
     "lint": "eslint .",
-    "typecheck": "next typegen && tsc --noEmit",
+    "typecheck": "prisma generate && next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
     "demo:fixture": "node --import tsx scripts/run-fixture.ts normal",
     "attack:impersonation": "node --import tsx scripts/run-fixture.ts impersonation",
     "attack:fake-reviews": "node --import tsx scripts/run-fixture.ts fake-reviews",
-    "attack:bad-work": "node --import tsx scripts/run-fixture.ts bad-work"
+    "attack:bad-work": "node --import tsx scripts/run-fixture.ts bad-work",
+    "db:generate": "prisma generate",
+    "db:validate": "prisma validate",
+    "test:backend": "node --import tsx scripts/smoke-backend.ts"
   },
   "private": true,
   "dependencies": {
+    "@prisma/adapter-pg": "7.10.1",
+    "@prisma/client": "7.10.1",
+    "@react-three/fiber": "9.8.2",
+    "dotenv": "18.0.10",
     "lucide-react": "1.96.0",
     "next": "16.5.3",
+    "pg": "8.23.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
+    "server-only": "0.0.1",
+    "three": "0.188.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "4.3.5",
     "@types/node": "22.20.8",
+    "@types/pg": "8.23.1",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "eslint": "9.39.5",
+    "@types/three": "0.188.0",
+    "eslint": "10.17.0",
     "eslint-config-next": "16.5.3",
     "postcss": "8.5.35",
+    "prisma": "7.10.1",
     "tailwindcss": "4.3.5",
     "tsx": "4.23.16",
     "typescript": "5.9.3",
@@ -38,5 +51,13 @@
   },
   "engines": {
     "node": ">=22.13.0"
+  },
+  "overrides": {
+    "@prisma/config": {
+      "effect": "3.22.1"
+    },
+    "prisma": {
+      "mysql2": "3.25.0"
+    }
   }
 }

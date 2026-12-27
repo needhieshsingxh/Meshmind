@@ -1,19 +1,16 @@
-# Next coding milestone — persistence, session and orchestration
+# Next coding milestone — real model and persistent attacks
 
-Read AGENTS.md, ARCHITECTURE.md, SECURITY.md, PRODUCT.md, WORKFLOW.md, PUBLIC_EXPERIENCE.md and IMPLEMENTATION_STATUS.md. Keep the verified fixture tests running; do not rewrite the working domain policy functions.
+Read AGENTS.md, ARCHITECTURE.md, SECURITY.md, PRODUCT.md, WORKFLOW.md, PUBLIC_EXPERIENCE.md, IMPLEMENTATION_STATUS.md. Preserve the working persistent fixture flow, schema/migration history, and cinematic entry.
 
-## Target
-Implement the next coherent backend slice. Set up pinned Prisma/PostgreSQL dependencies and schema/migrations; secure opaque guest demo session using server-side hashed tokens, expiry, origin and quota boundaries; scope every record to session; add atomic nonce consumption and credit ledger; wire bounded step/cancel operations with optimistic version checks. Use synthetic fixture first. Test ownership, replay, duplicate credit, cancellation and late response. No fake auth, no unbounded session creation, no arbitrary external requests.
-
-Add a separate, clearly labeled live Groq adapter only after these guarantees pass. Supabase credentials are entered by the owner locally; never ask them to paste private keys or passwords in chat. Review migrations before applying; avoid destructive operations. No paid service.
+## Gates first
+1. Owner sets private env locally, runs `npm run dev` and `npm run test:backend` against the actual Supabase project. Do not ask for secrets in chat. Fix any connection/transaction issue without disabling TLS. The existing schema has already been migrated; do not replay migration or reset.
+2. Add the three **persistent** isolated attack scenarios using same signed authorization/review/verification/ledger path; evidence before/after; only synthetic data. Maintain valid review and nonces with database uniqueness. Impersonation and fake reviews do not credit or punish unverifiable identities. Signed bad work incurs attributable -15.
+3. Add bounded actual Groq inference: verify currently available model, strict schemas, limit timeout/retry/token budget, no arbitrary tools. Fixture stays explicit. Add persisted lease/version recheck for inference outside transaction; cancellation increments version and discards late output. Distinguish provider failure from bad work. No automatic paid calls.
+4. Build attack lab and refine mission UI; early deploy after real integration/attack gates. Then approved customer enhancements, managed gated synthetic signup, API/MCP sandbox, themes/voice/languages.
 
 ## Acceptance
-- Clean clone + npm ci and existing 18 tests continue passing.
-- Reviewed migration(s), actual local/database integration test if credentials available, no secrets in commit.
-- Authenticated API routes check session ownership, permission and validated payload per entry point.
-- Idempotent, atomic nonce and reputation persistence; cancelled/terminal runs cannot commit late work.
-- Clearly labeled fixture vs live mode and truthful error handling.
-- Update README, AI_LOG, IMPLEMENTATION_STATUS; report commands run and anything unverified.
-
-## Coordination
-Use one AI editor per branch/file scope. Copilot implements routine pieces under these docs; ChatGPT/Codex should review or implement policy-sensitive transactions and cancellation. Gemini reviews actual diff and negative tests rather than replacing working source. Do not merge overlapping unreviewed changes.
+- All existing 22 tests, backend smoke, CLI attacks, lint/typecheck/build still pass.
+- Actual Supabase runtime checked (not just local PGlite), real live model smoke separately from fixture.
+- Reproduce persistent attacks with expected/observed evidence and honest limitations. No fake states or concealed failures.
+- Update README, AI_LOG, IMPLEMENTATION_STATUS and submission evidence. Commit narrowly, keep secrets out of logs and Git.
+- Do not overwrite approved 3D hero or introduce generic dashboard widgets. One AI editor per file scope; review diffs independently.

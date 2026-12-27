@@ -1,0 +1,190 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["meshmind"]
+}
+
+enum RunState {
+  QUEUED
+  DISCOVERING
+  ANALYZING
+  VERIFYING
+  COMPLETED
+  REJECTED
+  FAILED
+  CANCELLED
+
+  @@schema("meshmind")
+}
+
+enum AgentRole {
+  PLANNER
+  ANALYST
+  VERIFIER
+
+  @@schema("meshmind")
+}
+
+model DemoSession {
+  id        String   @id @default(uuid()) @db.Uuid
+  tokenHash String   @unique @db.Char(64)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  expiresAt DateTime @db.Timestamptz(3)
+  runCount  Int      @default(0)
+  agents    Agent[]
+  runs      Run[]
+
+  @@index([expiresAt])
+  @@schema("meshmind")
+}
+
+model QuotaWindow {
+  scope    String   @db.VarChar(64)
+  windowAt DateTime @db.Timestamptz(3)
+  counter  Int      @default(0)
+
+  @@id([scope, windowAt])
+  @@schema("meshmind")
+}
+
+model Agent {
+  id              String            @id @default(uuid()) @db.Uuid
+  sessionId       String            @db.Uuid
+  slug            String            @db.VarChar(32)
+  name            String            @db.VarChar(64)
+  ownerLabel      String            @db.VarChar(80)
+  capabilities    String[]
+  permissions     String[]
+  enabled         Boolean           @default(true)
+  publicKey       String
+  encryptedKey    String
+  session         DemoSession       @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  assignments     Assignment[]
+  events          ActionEvent[]
+  nonces          ConsumedNonce[]
+  reputation      ReputationEvent[]
+  reviewsAuthored Review[]          @relation("ReviewAuthor")
+  reviewsReceived Review[]          @relation("ReviewTarget")
+
+  @@unique([sessionId, id])
+  @@unique([sessionId, slug])
+  @@schema("meshmind")
+}
+
+model Run {
+  id             String            @id @default(uuid()) @db.Uuid
+  sessionId      String            @db.Uuid
+  fixtureVersion String            @db.VarChar(40)
+  state          RunState          @default(QUEUED)
+  version        Int               @default(0)
+  mode           String            @default("fixture") @db.VarChar(16)
+  threshold      Int               @default(75)
+  report         Json?
+  verification   Json?
+  discovery      Json?
+  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime          @updatedAt @db.Timestamptz(3)
+  cancelledAt    DateTime?         @db.Timestamptz(3)
+  session        DemoSession       @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  assignments    Assignment[]
+  events         ActionEvent[]
+  nonces         ConsumedNonce[]
+  reputation     ReputationEvent[]
+  reviews        Review[]
+
+  @@unique([sessionId, id])
+  @@index([sessionId, createdAt])
+  @@schema("meshmind")
+}
+
+model Assignment {
+  sessionId String    @db.Uuid
+  runId     String    @db.Uuid
+  agentId   String    @db.Uuid
+  role      AgentRole
+  reason    String    @db.VarChar(200)
+  run       Run       @relation(fields: [sessionId, runId], references: [sessionId, id], onDelete: Cascade)
+  agent     Agent     @relation(fields: [sessionId, agentId], references: [sessionId, id], onDelete: Cascade)
+
+  @@id([runId, role])
+  @@unique([runId, agentId])
+  @@index([sessionId, agentId])
+  @@index([sessionId, runId])
+  @@schema("meshmind")
+}
+
+model ActionEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  sessionId String   @db.Uuid
+  runId     String   @db.Uuid
+  agentId   String?  @db.Uuid
+  sequence  Int
+  kind      String   @db.VarChar(48)
+  reason    String   @db.VarChar(200)
+  accepted  Boolean
+  envelope  Json?
+  evidence  Json?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  run       Run      @relation(fields: [sessionId, runId], references: [sessionId, id], onDelete: Cascade)
+  agent     Agent?   @relation(fields: [sessionId, agentId], references: [sessionId, id], onDelete: Cascade)
+
+  @@unique([runId, sequence])
+  @@index([sessionId, runId, createdAt])
+  @@index([sessionId, agentId])
+  @@schema("meshmind")
+}
+
+model ConsumedNonce {
+  sessionId  String   @db.Uuid
+  agentId    String   @db.Uuid
+  runId      String   @db.Uuid
+  nonce      String   @db.Uuid
+  consumedAt DateTime @default(now()) @db.Timestamptz(3)
+  agent      Agent    @relation(fields: [sessionId, agentId], references: [sessionId, id], onDelete: Cascade)
+  run        Run      @relation(fields: [sessionId, runId], references: [sessionId, id], onDelete: Cascade)
+
+  @@id([agentId, nonce])
+  @@index([sessionId, runId])
+  @@index([sessionId, agentId])
+  @@schema("meshmind")
+}
+
+model ReputationEvent {
+  id        String   @id @default(uuid()) @db.Uuid
+  sessionId String   @db.Uuid
+  agentId   String   @db.Uuid
+  runId     String   @db.Uuid
+  delta     Int
+  decision  String   @db.VarChar(32)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  agent     Agent    @relation(fields: [sessionId, agentId], references: [sessionId, id], onDelete: Cascade)
+  run       Run      @relation(fields: [sessionId, runId], references: [sessionId, id], onDelete: Cascade)
+
+  @@unique([agentId, runId])
+  @@index([sessionId, agentId])
+  @@index([sessionId, runId])
+  @@schema("meshmind")
+}
+
+model Review {
+  id        String   @id @default(uuid()) @db.Uuid
+  sessionId String   @db.Uuid
+  runId     String   @db.Uuid
+  authorId  String   @db.Uuid
+  targetId  String   @db.Uuid
+  rating    Int
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  run       Run      @relation(fields: [sessionId, runId], references: [sessionId, id], onDelete: Cascade)
+  author    Agent    @relation("ReviewAuthor", fields: [sessionId, authorId], references: [sessionId, id], onDelete: Cascade)
+  target    Agent    @relation("ReviewTarget", fields: [sessionId, targetId], references: [sessionId, id], onDelete: Cascade)
+
+  @@unique([runId, authorId, targetId])
+  @@index([sessionId, authorId])
+  @@index([sessionId, targetId])
+  @@index([sessionId, runId])
+  @@schema("meshmind")
+}

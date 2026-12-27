@@ -1,0 +1,44 @@
+import "server-only";
+import { NextRequest, NextResponse } from "next/server";
+import { ApiError, configuredOrigin } from "./config";
+import { isSameOrigin } from "@/domain/session-security";
+
+export const SESSION_COOKIE = "meshmind_session";
+export function enforceOrigin(request: NextRequest) {
+  if (!configuredOrigin()) throw new ApiError(503, "backend_not_configured");
+  if (!isSameOrigin(request.headers.get("origin"), configuredOrigin())) throw new ApiError(403, "origin_denied");
+}
+export async function readJson(request: NextRequest, maxBytes = 2048): Promise<unknown> {
+  if (!request.headers.get("content-type")?.toLowerCase().startsWith("application/json")) throw new ApiError(415, "json_required");
+  const declared = Number(request.headers.get("content-length") || 0);
+  if (!Number.isFinite(declared) || declared > maxBytes || declared < 0) throw new ApiError(413, "payload_too_large");
+  const reader = request.body?.getReader();
+  if (!reader) throw new ApiError(400, "invalid_json");
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel();
+        throw new ApiError(413, "payload_too_large");
+      }
+      chunks.push(value);
+    }
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch (error) {
+    if (error instanceof ApiError) throw error;
+    throw new ApiError(400, "invalid_json");
+  } finally { reader.releaseLock(); }
+}
+export function json(data: unknown, status = 200) {
+  return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store, private" } });
+}
+export function apiFailure(error: unknown) {
+  if (error instanceof ApiError) return json({ error: error.code }, error.status);
+  // Never print error details/request bodies/connection URLs/credentials.
+  console.error("Meshmind API: unexpected server error");
+  return json({ error: "server_error" }, 500);
+}
