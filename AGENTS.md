@@ -13,6 +13,8 @@ Read the relevant docs before implementing:
 - [WORKFLOW](docs/WORKFLOW.md): implementation order, skills, tests and release gates.
 - [AI_LOG](docs/AI_LOG.md): factual ongoing AI assistance record.
 - [SUBMISSION](docs/SUBMISSION.md): evidence, one-page report and recording plan.
+- [ACCESSIBILITY](docs/ACCESSIBILITY.md): requested push-to-talk task assignment, dark/light/system themes, English/Hindi localization. Implement after core gates; do not ship unsupported controls.
+- [RESEARCH](docs/RESEARCH.md): optional differentiators; no scope expansion without priority approval.
 
 ## Non-negotiables
 - TypeScript strict; Next.js App Router (Node runtime), server-only DAL, Prisma/PostgreSQL, Zod boundaries, Tailwind. Prefer small typed modules to a second backend or needless frameworks. Use verified compatible stable versions and commit lockfile.
