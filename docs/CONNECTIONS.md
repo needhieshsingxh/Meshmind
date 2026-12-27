@@ -1,0 +1,24 @@
+# Connections — API and MCP product extension
+
+Status: user requested option to use custom APIs and MCP connections analogous to external connectors. Proposed, not implemented. First finish mandatory hackathon requirements, then add a real synthetic integration if time; defer real accounts/connectors. Hackathon permits only test accounts and made-up data; agents must not contact real people, spend money or post publicly. Do not access Google Drive, GitHub, email, Notion or any real account data in the demo.
+
+## Customer experience
+A Connections view lists actual connected resources and their scopes, status, allowed actions and last verified use. Add connection / test connection / revoke / inspect permission, available only for real supported operations. For demo show Synthetic Drive/Data Source explicitly labeled rather than falsely labeling it connected to Google. A source picker on task composer lets a human select a synthetic file and confirm read-only scope. Run then discovers agents with capability, signed assignment and matching source permissions. Inspector shows which resource was accessed and actual output provenance. Revoke stops future access even if agent cached a prior assignment; no promises about data already provided. Don't add fake integration logos/buttons.
+
+## Near-term bounded integration
+Use a common typed Connector interface with fixed ID, resource metadata, tool schemas, session ownership, a read-only listing/read capability, timeout, max payload, policy and audit record. Synthetic source exposes a known fixture (e.g. fake attendance CSV); never accept arbitrary user URLs, credentials, shell commands or user-uploaded real datasets. Potential stretch: implement one local/test MCP server using official TypeScript SDK and vetted compatible version exposing only list/read synthetic resources; client discovers approved tool schema, validates typed arguments and returned synthetic payload, calls through same policy and produces audit event. Test against actual MCP transport locally if implemented; hosted internal bounded adapter may be used and must be labeled accordingly. Do not claim MCP compatibility if only a mock interface is implemented. UI should make unsupported integrations unavailable or omit them, not pretend success.
+
+## Custom API / model providers (post-event)
+- User can configure approved service API/LLM provider and scoped credential, model ID or connection name; server-only encrypted secrets, separate credential access and no raw credentials in prompts, response DTOs/logs, or browser after write. No arbitrary endpoint acceptance until proper SSRF/egress security is implemented. During hackathon retain existing verified Groq free key configured securely in environment; no billing or new vendor.
+- Real remote MCP HTTP connections require supported protocol/transport, tool discovery, user authorization, issuer/audience validated OAuth and secure token custody. Do not pass tokens through across services. Vet explicit approved hosts and paths; validate DNS/redirect destinations, prohibit local/internal/link-local/cloud metadata/private IP and untrusted schemes, enforce timeouts, payload limits, concurrency/rate quotas and TLS. Treat remote manifests/descriptions, tool content and schemas as untrusted data. No automatic privileged actions based on tool descriptions; freeze approved scope/schema version or require reapproval.
+- Google Drive future: explicit user consent and least access to user-selected files via Google OAuth/Picker, scope review and app-side read-only policy (drive.file itself includes write operations on shared files). Do not grant broad Drive access or claim third-party verification/production OAuth readiness. Similar principle for Notion/GitHub/Slack. No writes/email/posts without explicit authorization and additional review. Handle disconnect/revocation and retention/deletion.
+- Do not let an agent use credentials outside human-approved scope. Actual external effects require explicit user confirmation and security review; preserve audit scope and no hidden spending. No real connections in this competition.
+
+## Testing
+Positive read-only synthetic access, denied cross-session source, denied read outside selected fixture, denied write/unknown tool/user URL, stale grant/revocation, timeout, schema mismatch, untrusted tool instructions not treated as policy, audit actual access. Clearly distinguish test vs external data source, fixture adapter vs actual MCP implementation. No false connected status or simulated proof.
+
+References (checked 27 Dec 2026):
+- https://modelcontextprotocol.io/docs/2026-07-28/getting-started/intro
+- https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization
+- https://modelcontextprotocol.io/docs/2025-11-25/tutorials/security/security_best_practices
+- https://developers.google.com/workspace/drive/api/guides/api-specific-auth
