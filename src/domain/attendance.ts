@@ -11,7 +11,7 @@ const datasetSchema = z.array(rowSchema).min(1).max(100).refine(
   "Student IDs must be unique",
 );
 export type AttendanceRow = z.infer<typeof rowSchema>;
-const reportSchema = z.object({
+export const reportSchema = z.object({
   threshold: z.number().int().min(1).max(100),
   students: z.number().int().min(1).max(100),
   attended: z.number().int().min(0).max(36600),

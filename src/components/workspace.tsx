@@ -4,6 +4,8 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { ArrowUpRight, Check, X } from "lucide-react";
 import { Brand } from "./brand";
+import { MissionEvidence } from "./mission-evidence";
+import { scenarioLabels, scenarioDescriptions, type Scenario } from "@/domain/mission";
 import type { getRun, listAgents, listRuns } from "@/server/runs";
 
 type Run = Awaited<ReturnType<typeof getRun>>;
@@ -19,6 +21,9 @@ const messages: Record<string, string> = {
   session_required: "Your demo session has expired. Open a new session.",
   session_expired: "Your demo session has expired. Open a new session.",
   origin_denied: "Request origin does not match the configured application origin.",
+  live_not_enabled: "Live Groq is disabled. Configure the server and explicitly enable live mode.",
+  live_quota_reached: "Live mission limit reached for this session.",
+  run_busy: "Waiting for the active model request.",
   server_error: "The server could not complete the request. Check the database connection and try again.",
 };
 class RequestError extends Error {
@@ -50,14 +55,19 @@ export function Workspace() {
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [threshold, setThreshold] = useState(75);
+  const [mode, setMode] = useState<"fixture"|"live">("fixture");
+  const [live, setLive] = useState<{enabled:boolean;model:string|null}>({enabled:false,model:null});
+  const [pollTick, setPollTick] = useState(0);
 
   const refreshLists = useCallback(async (signal?: AbortSignal) => {
     const [directory, runs] = await Promise.all([
       request<{ agents: Agent[] }>("/api/agents", { signal }),
-      request<{ runs: RunSummary[] }>("/api/runs", { signal }),
+      request<{ runs: RunSummary[]; live:{enabled:boolean;model:string|null} }>("/api/runs", { signal }),
     ]);
     setAgents(directory.agents);
     setHistory(runs.runs);
+    setLive(runs.live);
     return runs.runs;
   }, []);
   const setFailure = useCallback((err: unknown) => {
@@ -98,13 +108,13 @@ export function Workspace() {
         if (err instanceof RequestError && err.status === 409) {
           try {
             const result = await request<{ run: Run }>("/api/runs/" + runId, { signal: controller.signal });
-            if (!controller.signal.aborted) setRun(previous => previous?.id === runId && previous.version <= result.run.version ? result.run : previous);
+            if (!controller.signal.aborted) { setRun(previous => previous?.id === runId && previous.version <= result.run.version ? result.run : previous); setPollTick(tick=>tick+1); }
           } catch (refreshError) { if (!controller.signal.aborted) { setPaused(true); setFailure(refreshError); } }
         } else { setPaused(true); setFailure(err); }
       }
     }, 850);
     return () => { clearTimeout(timer); controller.abort(); };
-  }, [runId, version, state, paused, stopping, session, setFailure]);
+  }, [runId, version, state, paused, stopping, session, setFailure, pollTick]);
 
   useEffect(() => {
     if (!state || active(state)) return;
@@ -122,10 +132,10 @@ export function Workspace() {
     } catch (err) { setFailure(err); }
     finally { setBusy(false); }
   }
-  async function startRun() {
+  async function startRun(scenario:Scenario="normal") {
     setBusy(true); setError(""); setPaused(false);
     try {
-      const result = await request<{ run: Run }>("/api/runs", { method: "POST", body: {} });
+      const result = await request<{ run: Run }>("/api/runs", { method: "POST", body: { scenario, mode:scenario==="normal"?mode:"fixture", threshold } });
       setRun(result.run);
       await refreshLists();
     } catch (err) { setFailure(err); }
@@ -150,11 +160,12 @@ export function Workspace() {
     setBusy(true); setPaused(true);
     try {
       await request("/api/session/logout", { method: "POST", body: {} });
-      setSession("guest"); setRun(null); setAgents([]); setHistory([]); setSelectedAgent(null);
+      setSession("guest"); setRun(null); setAgents([]); setHistory([]); setSelectedAgent(null); setMode("fixture");
     } catch (err) { setFailure(err); }
     finally { setBusy(false); }
   }
 
+  const hasActive = !!(run && active(run.state)) || history.some(item=>active(item.state));
   const assigned = run?.assignments ?? [];
   const delegated = run?.events.some(event => event.kind === "delegate" && event.accepted) ?? false;
   const submitted = run?.events.some(event => event.kind === "submit_report" && event.accepted) ?? false;
@@ -169,9 +180,11 @@ export function Workspace() {
         {error && <p className="workspace-error guest-error" role="alert">{error}</p>}
         <Link className="text-link" href="/preview">Continue to the read-only preview instead <ArrowUpRight size={15} aria-hidden="true"/></Link>
       </section> : <>
-        <div className="workspace-title"><div><p className="eyebrow">Persistent fixture mode</p><h1>Mission control</h1><p className="muted">Synthetic attendance analysis · 75% threshold</p></div><div className="workspace-actions">
-          {run && active(run.state) ? <><button className="secondary-button stop-button" onClick={stopRun} disabled={stopping}>{stopping ? "Stopping…" : "Stop mission"}</button>{paused && <button className="primary-button" onClick={() => { setError(""); setPaused(false); }}>Resume</button>}</> : <button className="primary-button" onClick={startRun} disabled={busy || history.some(item => active(item.state) && item.id !== run?.id)}>Start mission <ArrowUpRight size={16} aria-hidden="true"/></button>}
+        <div className="workspace-title"><div><p className="eyebrow">{run?.mode==="live"?"Live Groq analyst":"Persistent fixture mode"}</p><h1>Mission control</h1><p className="muted">{run?scenarioLabels[run.scenario as Scenario]:"Synthetic attendance analysis"} · {run?.threshold??threshold}% threshold</p></div><div className="workspace-actions">
+          {run && active(run.state) ? <><button className="secondary-button stop-button" onClick={stopRun} disabled={stopping}>{stopping ? "Stopping…" : "Stop mission"}</button>{paused && <button className="primary-button" onClick={() => { setError(""); setPaused(false); }}>Resume</button>}</> : <button className="primary-button" onClick={()=>startRun()} disabled={busy || history.some(item => active(item.state) && item.id !== run?.id)}>Start mission <ArrowUpRight size={16} aria-hidden="true"/></button>}
         </div></div>
+        <section className="mission-config" aria-label="Mission settings"><div><label htmlFor="mission-threshold">Attendance threshold</label><div className="threshold-field"><input id="mission-threshold" type="number" min={1} max={100} value={threshold} disabled={hasActive} onChange={e=>setThreshold(Math.max(1,Math.min(100,Math.floor(Number(e.target.value)||1))))}/><span>%</span></div></div><div><label htmlFor="mission-mode">Analyst execution</label><select id="mission-mode" value={mode} disabled={hasActive} onChange={e=>setMode(e.target.value==="live"?"live":"fixture")}><option value="fixture">Deterministic fixture</option><option value="live" disabled={!live.enabled}>Live Groq {live.enabled?live.model:"(not enabled)"}</option></select></div><p className="muted">Only synthetic records. Both modes use independent verification.</p></section>
+        <section className="attack-lab" aria-label="Attack lab"><div className="section-heading"><div><h2>Attack Lab</h2><p className="muted">Run bounded tests against your isolated agent registry.</p></div><span className="lab-label">Synthetic only</span></div><div className="attack-options">{(Object.keys(scenarioDescriptions) as Exclude<Scenario,"normal">[]).map(scenario=><article key={scenario}><h3>{scenarioLabels[scenario]}</h3><p>{scenarioDescriptions[scenario]}</p><button className="secondary-button" disabled={busy||hasActive} onClick={()=>startRun(scenario)}>Run test <ArrowUpRight size={14}/></button></article>)}</div></section>
         <p className="run-state" role="status">{run ? run.state.toLowerCase().replaceAll("_", " ") : "No mission started"} {run && <code>· {run.id.slice(0, 8)} · v{run.version}</code>}</p>
         <div className="mission-layout">
           <section className="mission-canvas" aria-label="Discovered agents"><div className="mission-grid" aria-hidden="true"/><div className="mission-roles">{["PLANNER", "ANALYST", "VERIFIER"].map((role, index) => {
@@ -181,7 +194,7 @@ export function Workspace() {
           <aside className="mission-inspector"><h2>Agent inspector</h2>{agent ? <><h3>{agent.name}</h3><p className="muted">{agent.ownerLabel}</p><dl><dt>Reputation</dt><dd>{agent.reputation}/100</dd><dt>Capabilities</dt><dd>{agent.capabilities.join(", ")}</dd><dt>Permissions</dt><dd>{agent.permissions.join(", ")}</dd><dt>Public key fingerprint</dt><dd className="fingerprint">{agent.fingerprint}</dd><dt>Registry state</dt><dd>{agent.enabled ? "Enabled" : "Disabled"}</dd>{assigned.find(a => a.agentId === agent.id) && <><dt>Selection rationale</dt><dd>{assigned.find(a => a.agentId === agent.id)?.reason}</dd></>}</dl></> : <p>No registry loaded.</p>}<div className="agent-selectors">{agents.map(item => <button key={item.id} className={item.id === agent?.id ? "agent-current" : ""} onClick={() => setSelectedAgent(item.id)}>{item.name}</button>)}</div></aside>
         </div>
         <div className="mission-detail-grid"><section className="pane"><h2>Action history</h2>{run?.events.length ? <ol className="event-list">{run.events.map(event => <li key={event.id}><span className={event.accepted ? "success" : "danger"}>{event.accepted ? <Check size={16} aria-hidden="true"/> : <X size={16} aria-hidden="true"/>}</span><div><strong>{event.kind.replaceAll("_", " ")}</strong><p>{event.reason}</p><time>{new Date(String(event.createdAt)).toLocaleTimeString()}</time>{event.envelope && <details><summary>Signature and evidence</summary><pre>{JSON.stringify({ envelope: event.envelope, evidence: event.evidence }, null, 2)}</pre></details>}</div></li>)}</ol> : <p className="muted">Events appear as the actual mission advances.</p>}</section>
-          <section className="pane"><h2>Mission evidence</h2>{run?.report ? <><details open><summary>Structured report</summary><pre>{JSON.stringify(run.report, null, 2)}</pre></details>{run.verification && <details open><summary>Independent checks</summary><pre>{JSON.stringify(run.verification, null, 2)}</pre></details>}{run.reputation.length > 0 && <><h3>Reputation changes</h3>{run.reputation.map(event => <p key={event.agentId}>{agents.find(a => a.id === event.agentId)?.name ?? event.agentId}: {event.delta > 0 ? "+" : ""}{event.delta}</p>)}</>}</> : <p className="muted">No report has been submitted.</p>}<h3 className="history-heading">Session missions</h3>{history.length ? <div className="history-list">{history.map(item => <button key={item.id} disabled={busy || item.id === runId} onClick={() => selectRun(item.id)}><code>{item.id.slice(0, 8)}</code><span>{item.id === runId ? state : item.state}</span></button>)}</div> : <p className="muted">No past missions.</p>}</section></div>
+          <section className="pane"><h2>Mission evidence</h2><MissionEvidence run={run} agents={agents}/><h3 className="history-heading">Session missions</h3>{history.length ? <div className="history-list">{history.map(item => <button key={item.id} disabled={busy || item.id === runId} onClick={() => selectRun(item.id)}><span>{scenarioLabels[item.scenario as Scenario]} <code>{item.id.slice(0, 8)}</code></span><span>{item.id === runId ? state : item.state}</span></button>)}</div> : <p className="muted">No past missions.</p>}</section></div>
       </>}
       {error && session !== "guest" && <p className="workspace-error" role="alert">{error}</p>}
     </main>

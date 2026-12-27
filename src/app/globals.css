@@ -158,3 +158,22 @@ button { cursor: pointer; }button:disabled { cursor: not-allowed; opacity: .5; }
   .walkthrough-board,.walk-node,.walk-node.walk-current { transform: none; transition: none; }
   .edge-packet { animation: none !important; display: none !important; }
 }
+
+/* Mission controls and stored security evidence. */
+.mission-config {display:flex;align-items:end;gap:16px;flex-wrap:wrap;padding:20px 0;border-bottom:1px solid var(--line)}
+.mission-config label {display:block;color:var(--muted);font-size:12px;margin-bottom:6px}
+.mission-config select,.mission-config input {border:1px solid var(--line);background:var(--surface);color:var(--text);padding:9px 10px;border-radius:4px;max-width:100%;font-size:14px}
+.threshold-field {position:relative;max-width:110px}.threshold-field input {width:100%;padding-right:22px}.threshold-field span {position:absolute;right:10px;top:8px;color:var(--muted);pointer-events:none}
+.mission-config>p {font-size:12px;align-self:center;max-width:230px}
+.attack-lab {padding:24px 0 0}.section-heading {display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:16px}
+.section-heading h2 {font-size:25px}.section-heading p {font-size:13px;margin-top:6px}.lab-label {font:11px ui-monospace,monospace;color:var(--muted);white-space:nowrap}
+.attack-options {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1px;background:var(--line);border:1px solid var(--line)}
+.attack-options article {background:var(--surface);padding:17px;display:flex;flex-direction:column;align-items:flex-start;min-width:0}
+.attack-options h3 {font-size:17px;letter-spacing:-.025em}.attack-options p {font-size:13px;color:var(--muted);flex:1;margin-bottom:16px}.attack-options button {font-size:12px;padding:8px 11px;gap:8px;align-items:center}
+.evidence-verdict {display:flex;align-items:center;gap:8px;margin-bottom:16px;font-size:17px}
+.result-checks {list-style:none;padding:0;margin:10px 0 20px;display:grid;gap:8px}.result-checks li {display:flex;gap:8px;align-items:start;font-size:13px}.result-checks li svg {flex-shrink:0;margin-top:1px}
+.mission-metrics {margin:15px 0 24px}.mission-metrics dd {font-size:clamp(20px,2.2vw,29px)}.mission-metrics small {font-size:11px;color:var(--muted)}
+.id-list {display:flex;flex-wrap:wrap;gap:7px}.id-list code {border:1px solid var(--line);padding:3px 7px;border-radius:3px;font-size:12px}
+.reputation-line {display:flex;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:8px}
+.attack-evidence {margin-bottom:20px}.history-list code {font-size:11px;color:var(--muted)}
+@media(max-width:800px){.attack-options{grid-template-columns:1fr}.section-heading{align-items:start}.mission-config>p{max-width:none}}

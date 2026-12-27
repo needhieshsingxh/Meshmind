@@ -82,6 +82,10 @@ model Run {
   state          RunState          @default(QUEUED)
   version        Int               @default(0)
   mode           String            @default("fixture") @db.VarChar(16)
+  scenario       String            @default("normal") @db.VarChar(24)
+  leaseId        String?           @db.Uuid
+  leaseUntil     DateTime?         @db.Timestamptz(3)
+  liveAttempts   Int               @default(0)
   threshold      Int               @default(75)
   report         Json?
   verification   Json?

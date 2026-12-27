@@ -17,6 +17,7 @@
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
     "test:backend": "node --import tsx scripts/smoke-backend.ts",
+    "test:live": "node --import tsx scripts/smoke-live.ts",
     "config:check": "node --import tsx scripts/check-config.ts"
   },
   "private": true,

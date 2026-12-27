@@ -20,7 +20,7 @@ async function call(path: string, method = "GET", body?: object, cookie = "", ov
 }
 function status(result: Result, code: number) { assert.equal(result.status, code, String(result.data.error ?? "unexpected_status")); }
 function resultRun(result: Result) {
-  const run = result.data.run as { id: string; version: number; state: string; reputation: { delta: number }[]; verification?: {pass: boolean} };
+  const run = result.data.run as { id: string; version: number; state: string; reputation: { delta: number; agentId:string }[]; verification?: {pass: boolean}; reviews:{authorId:string;targetId:string;rating:number}[]; events:{kind:string;accepted:boolean;reason:string;evidence?:unknown;agentId?:string}[]; report?:unknown; scenario:string };
   assert.ok(run?.id); return run;
 }
 async function main() {
@@ -52,6 +52,9 @@ async function main() {
     assert.equal(run.verification?.pass, true);
     assert.equal(run.reputation.length, 3);
     assert.ok(run.reputation.every(event => event.delta === 5));
+    assert.equal(run.reviews.length,1);
+    assert.ok(run.events.some(event=>event.kind==="review_decision"&&event.accepted));
+    assert.ok(run.events.some(event=>event.kind==="review_decision"&&!event.accepted&&event.reason==="duplicate"));
     status(await call(path + "/step", "POST", { version: run.version }, a), 409);
     const createSecond = await call("/api/runs", "POST", {}, a); status(createSecond, 201);
     const secondPath = "/api/runs/" + resultRun(createSecond).id;
@@ -59,6 +62,45 @@ async function main() {
     const cancelled = resultRun(cancel);
     assert.equal(cancelled.state, "CANCELLED"); assert.equal(cancelled.reputation.length, 0);
     status(await call(secondPath + "/step", "POST", { version: cancelled.version }, a), 409);
+    // Same persistent route, session ownership, nonce boundary, verifier and ledger.
+    status(await call("/api/runs", "POST", {scenario:"bad-work",mode:"live"}, b), 400);
+    status(await call("/api/runs", "POST", {scenario:"unknown"}, b), 400);
+    for(const scenario of ["impersonation","fake-reviews","bad-work"] as const) {
+      const before = (await call("/api/agents","GET",undefined,b)).data.agents as {id:string;reputation:number}[];
+      const started = await call("/api/runs","POST",{scenario},b); status(started,201);
+      let attack = resultRun(started); const attackPath="/api/runs/"+attack.id;
+      status(await call(attackPath,"GET",undefined,a),404);
+      for(let step=0;step<5&&["QUEUED","DISCOVERING","ANALYZING","VERIFYING"].includes(attack.state);step++){
+        const response=await call(attackPath+"/step","POST",{version:attack.version},b);status(response,200);attack=resultRun(response);
+      }
+      assert.equal(attack.state,"REJECTED",scenario);
+      assert.equal(attack.scenario,scenario);
+      assert.equal(attack.reviews.length,0);
+      const evidence=attack.events.find(event=>event.kind==="attack_result");
+      assert.ok(evidence?.accepted,scenario+" did not pass");
+      assert.equal((evidence.evidence as {passed:boolean}).passed,true);
+      const after=(await call("/api/agents","GET",undefined,b)).data.agents as {id:string;reputation:number}[];
+      if(scenario==="bad-work"){
+        assert.equal(attack.verification?.pass,false);
+        assert.equal(attack.reputation.length,1);
+        assert.equal(attack.reputation[0].delta,-15);
+        assert.equal(after.find(agent=>agent.id===attack.reputation[0].agentId)?.reputation,35);
+      }else{
+        assert.equal(attack.reputation.length,0);
+        assert.equal(attack.report,null);
+        assert.ok(before.every(old=>after.find(agent=>agent.id===old.id)?.reputation===old.reputation));
+        if(scenario==="impersonation"){
+          assert.ok(attack.events.some(event=>event.kind==="impersonation_probe"&&!event.accepted&&event.reason==="bad_signature"&&!event.agentId));
+          assert.ok(attack.events.some(event=>event.kind==="replay_probe"&&!event.accepted&&event.reason==="replay"));
+        }else{
+          assert.equal(attack.events.filter(event=>event.kind==="review_decision"&&!event.accepted).length,4);
+        }
+      }
+      status(await call(attackPath+"/step","POST",{version:attack.version},b),409);
+      const persisted=resultRun(await call(attackPath,"GET",undefined,b));
+      assert.deepEqual(persisted.reputation,attack.reputation);
+      console.log("PASS: persistent "+scenario+" — stored evidence, no unintended credit.");
+    }
     status(await call("/api/session/logout", "POST", {}, a), 200);
     status(await call("/api/agents", "GET", undefined, a), 401);
     a = "";

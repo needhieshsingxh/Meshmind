@@ -5,6 +5,7 @@ import { apiFailure, enforceOrigin, json, readJson } from "@/server/http";
 import { requireSession } from "@/server/sessions";
 import { advanceRun } from "@/server/runs";
 export const runtime = "nodejs";
+export const maxDuration = 60;
 export async function POST(request: NextRequest, context: { params: Promise<{ id: string }> }) {
   try {
     enforceOrigin(request);
