@@ -1,0 +1,3 @@
+# Meshmind — Copilot project instructions
+
+Read root AGENTS.md before writing code; it is the canonical contract. Read relevant docs/PRODUCT.md, ARCHITECTURE.md, DESIGN.md, SECURITY.md, WORKFLOW.md and SUBMISSION.md only as needed. Use TypeScript strict, Next.js App Router, server-only DAL and validated inputs. Never let an LLM change permission, reputation or verification policy. No client secrets, hardcoded outcomes, fake tests or feature creep. Test the change and log actual AI assistance/mistakes in docs/AI_LOG.md. Preserve styling and scope. Report the check results accurately and keep changes understandable for the finalist live call.
