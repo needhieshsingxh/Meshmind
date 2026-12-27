@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type PointerEvent } from "react";
-import { Network, ChartNoAxesCombined, ShieldCheck, Pause, Play, ChevronRight } from "lucide-react";
+import { Network, ChartNoAxesCombined, ShieldCheck, ChevronRight } from "lucide-react";
 
 export type WalkthroughStep = {
   phase: string;
@@ -14,14 +14,14 @@ export type WalkthroughStep = {
 const icons = [Network, ChartNoAxesCombined, ShieldCheck] as const;
 
 /**
- * One interactive graph for the static, animated, paused, and mobile states.
+ * One interactive graph for the static, animated, reduced-motion, and mobile states.
  * Each stage is a read-only explanation of a computed synthetic fixture, not a live run.
  */
 export function CinematicPreview({ steps }: { steps: [WalkthroughStep, WalkthroughStep, WalkthroughStep] }) {
   const container = useRef<HTMLElement>(null);
   const board = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState(0);
-  const [playing, setPlaying] = useState(true);
+  const [interaction, setInteraction] = useState(0);
   const [motionAllowed, setMotionAllowed] = useState(false);
   const [visible, setVisible] = useState(false);
   const [documentVisible, setDocumentVisible] = useState(true);
@@ -40,16 +40,17 @@ export function CinematicPreview({ steps }: { steps: [WalkthroughStep, Walkthrou
       observer.disconnect();
     };
   }, []);
-  const motion = playing && motionAllowed && visible && documentVisible;
+  const motion = motionAllowed && visible && documentVisible;
   useEffect(() => {
     if (!motion) return;
-    const timer = setInterval(() => setSelected(index => (index + 1) % steps.length), 3400);
-    return () => clearInterval(timer);
-  }, [motion, steps.length]);
+    // A manual selection restarts the cycle, giving the reader time to inspect it.
+    const timer = setTimeout(() => setSelected(index => (index + 1) % steps.length), 3000);
+    return () => clearTimeout(timer);
+  }, [motion, selected, interaction, steps.length]);
 
   function select(index: number) {
-    setPlaying(false);
     setSelected(index);
+    setInteraction(value => value + 1);
   }
   function tilt(event: PointerEvent<HTMLDivElement>) {
     if (!board.current || !motionAllowed || event.pointerType !== "mouse") return;
@@ -68,10 +69,7 @@ export function CinematicPreview({ steps }: { steps: [WalkthroughStep, Walkthrou
   return <section className="network-walkthrough" ref={container} aria-label="Interactive attendance mission walkthrough" data-motion={motion ? "on" : "off"}>
     <header className="walkthrough-bar">
       <div><span className="walkthrough-kicker">Synthetic mission</span><h2>Attendance analysis</h2></div>
-      {motionAllowed && <button className="walkthrough-control" type="button" onClick={() => setPlaying(value => !value)} aria-label={playing ? "Pause walkthrough" : "Play walkthrough"}>
-        {playing ? <Pause size={15} aria-hidden="true"/> : <Play size={15} aria-hidden="true"/>}
-        <span>{playing ? "Pause" : "Play"}</span>
-      </button>}
+
     </header>
     <div className="walkthrough-stage" onPointerMove={tilt} onPointerLeave={resetTilt}>
       <div className="walkthrough-board" ref={board}>

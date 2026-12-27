@@ -13,4 +13,4 @@ Read AGENTS.md, ARCHITECTURE.md, SECURITY.md, PRODUCT.md, WORKFLOW.md, PUBLIC_EX
 - Actual Supabase runtime checked (not just local PGlite), real live model smoke separately from fixture.
 - Reproduce persistent attacks with expected/observed evidence and honest limitations. No fake states or concealed failures.
 - Update README, AI_LOG, IMPLEMENTATION_STATUS and submission evidence. Commit narrowly, keep secrets out of logs and Git.
-- Preserve the unified interactive mission graph or introduce generic dashboard widgets. One AI editor per file scope; review diffs independently.
+- Preserve the unified interactive mission graph; do not introduce generic dashboard widgets. One AI editor per file scope; review diffs independently.

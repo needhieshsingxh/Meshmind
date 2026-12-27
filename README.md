@@ -16,7 +16,7 @@ npm ci
 npm run dev
 ```
 
-Open http://localhost:3000. The homepage uses one interactive, depth-styled agent graph throughout desktop, mobile, paused and reduced-motion states. Click an agent or stage to inspect actual computed synthetic fixture evidence, or play the guided mission walkthrough. It is not live mission activity. The read-only `/preview` requires no credentials.
+Open http://localhost:3000. The homepage uses one interactive, depth-styled agent graph throughout desktop, mobile and reduced-motion states. Click an agent or stage to inspect actual computed synthetic fixture evidence, while the guided mission walkthrough automatically cycles. Reduced-motion users get a static, manually selectable graph. It is not live mission activity. The read-only `/preview` requires no credentials.
 
 ## Persistent demo setup (existing Meshmind project)
 

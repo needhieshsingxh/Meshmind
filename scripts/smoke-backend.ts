@@ -1,7 +1,7 @@
-import { config } from "dotenv";
+import { loadEnvConfig } from "@next/env";
 import assert from "node:assert/strict";
 
-config({ path: ".env.local", quiet: true });
+loadEnvConfig(process.cwd(), true, { info: () => undefined, error: () => console.error("An environment file could not be parsed; check its formatting.") });
 const origin = process.env.APP_ORIGIN ?? "http://localhost:3000";
 const accessCode = process.env.DEMO_ACCESS_CODE;
 if (!accessCode) throw new Error("Configure DEMO_ACCESS_CODE before running the isolated backend smoke test.");

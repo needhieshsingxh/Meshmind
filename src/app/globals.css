@@ -99,8 +99,6 @@ button { cursor: pointer; }button:disabled { cursor: not-allowed; opacity: .5; }
 .walkthrough-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 18px 20px 15px; border-bottom: 1px solid #2d3132; }
 .walkthrough-kicker { color: var(--muted); font: 10px/1.3 ui-monospace, SFMono-Regular, monospace; text-transform: uppercase; letter-spacing: .09em; }
 .walkthrough-bar h2 { font-size: 21px; letter-spacing: -.045em; margin: 5px 0 0; }
-.walkthrough-control { flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #d0d0ca; border: 1px solid #424749; padding: 7px 11px; border-radius: 5px; }
-.walkthrough-control:hover { color: var(--text); border-color: #9b9e9c; }
 .walkthrough-stage { height: clamp(328px, 28vw, 400px); position: relative; overflow: hidden; perspective: 1100px; background-color: #111314; }
 .walkthrough-board { position: absolute; inset: 0; transform-style: preserve-3d; transform: rotateX(var(--rotate-x,0deg)) rotateY(var(--rotate-y,0deg)); transition: transform .16s ease-out; }
 .walkthrough-grid { position: absolute; inset: 0; background-image: radial-gradient(#505759 1px, transparent 1px); background-size: 20px 20px; opacity: .22; pointer-events: none; }
@@ -129,8 +127,8 @@ button { cursor: pointer; }button:disabled { cursor: not-allowed; opacity: .5; }
 .edge-report .edge-caption { right: 8px; }
 .walk-edge.edge-on .edge-caption { color: #e7a289; }
 .edge-packet { position: absolute; display: none; width: 7px; height: 7px; background: #ffc0a2; border-radius: 1px; box-shadow: 0 0 9px #ee7847; }
-.edge-delegate[data-flow="on"] .edge-packet { display: block; animation: delegate-signal 1.8s linear infinite; }
-.edge-report[data-flow="on"] .edge-packet { display: block; animation: report-signal 1.8s linear infinite; }
+.edge-delegate[data-flow="on"] .edge-packet { display: block; animation: delegate-signal 1.5s linear infinite; }
+.edge-report[data-flow="on"] .edge-packet { display: block; animation: report-signal 1.5s linear infinite; }
 @keyframes delegate-signal { 0% { left: -3px; top: -4px; opacity: 0; } 10% { opacity: 1; } 55% { left: calc(100% - 3px); top: -4px; opacity: 1; } 95% { left: calc(100% - 3px); top: calc(100% - 3px); opacity: 1; } 100% { left: calc(100% - 3px); top: calc(100% - 3px); opacity: 0; } }
 @keyframes report-signal { 0% { left: calc(100% - 3px); top: -4px; opacity: 0; } 10% { opacity: 1; } 55% { left: -3px; top: -4px; opacity: 1; } 95% { left: -3px; top: calc(100% - 3px); opacity: 1; } 100% { left: -3px; top: calc(100% - 3px); opacity: 0; } }
 .walkthrough-info { border-top: 1px solid #343839; padding: 14px 20px 20px; }
@@ -156,6 +154,7 @@ button { cursor: pointer; }button:disabled { cursor: not-allowed; opacity: .5; }
   .edge-caption { display: none; }
 }
 @media(prefers-reduced-motion:reduce) {
+  html { scroll-behavior: auto; }
   .walkthrough-board,.walk-node,.walk-node.walk-current { transform: none; transition: none; }
   .edge-packet { animation: none !important; display: none !important; }
 }

@@ -32,3 +32,6 @@ Inspired by the motion/lighting quality of the Nexa reference (https://dribbble.
 
 ## Revised motion direction (user feedback)
 The detached WebGL sculpture was rejected as decorative and unrelated to the static design. Use one graph-first composition: three readable, clickable agent nodes with actual fixture team selection, directed connection pulses, synchronized stage explanations and evidence, subtle pointer-reactive depth, and a pause/play control. Static, mobile, paused and reduced-motion views preserve the same nodes, topology, and information. No unrelated floating objects, misleading live data or WebGL dependency. Prioritize usability over animation complexity.
+
+### Autoplay refinement (user feedback)
+Remove the separate pause/play control. While visible, motion automatically cycles every 3 seconds (previously 3.4 seconds); clicking a node or stage selects it and restarts that stage's cycle. Connection packets move in 1.5 seconds (previously 1.8 seconds). Preserve browser reduced-motion preference, keyboard selection and offscreen/background suspension. No change to workspace stop controls or mission execution.
