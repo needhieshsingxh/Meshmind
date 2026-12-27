@@ -16,6 +16,7 @@ Read the relevant docs before implementing:
 - [ACCESSIBILITY](docs/ACCESSIBILITY.md): requested push-to-talk task assignment, dark/light/system themes, English/Hindi localization. Implement after core gates; do not ship unsupported controls.
 - [RESEARCH](docs/RESEARCH.md): optional differentiators; no scope expansion without priority approval.
 - [PUBLIC_EXPERIENCE](docs/PUBLIC_EXPERIENCE.md): requested original homepage, demo signup/login and one-click judge demo. Synthetic identities only, gated auth, no real-user collection.
+- [CONNECTIONS](docs/CONNECTIONS.md): requested extensibility via APIs/MCP; synthetic read-only source only for hackathon, real external connections deferred. No arbitrary URLs, secret inputs, or unapproved tools.
 
 ## Non-negotiables
 - TypeScript strict; Next.js App Router (Node runtime), server-only DAL, Prisma/PostgreSQL, Zod boundaries, Tailwind. Prefer small typed modules to a second backend or needless frameworks. Use verified compatible stable versions and commit lockfile.
