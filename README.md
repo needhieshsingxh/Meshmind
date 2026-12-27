@@ -79,5 +79,12 @@ Open Integrations in the workspace: the built-in REST API returns only the fixed
 
 Remote checks are disabled by default. Only the project owner can enable them with `MESHMIND_REMOTE_CONNECTORS_ENABLED=true` and configure either `MESHMIND_API_URL` and `MESHMIND_API_HOST`, or `MESHMIND_MCP_URL` and `MESHMIND_MCP_HOST` (exact public HTTPS hostname). Optional `MESHMIND_API_TOKEN`/`MESHMIND_MCP_TOKEN` must be issued for that specific trusted endpoint. Use only controlled synthetic endpoints; do not configure an untrusted or internal host. No URL can be provided through the browser and redirects are disabled. The REST response must be an array of synthetic attendance rows; remote MCP uses stateless 2026-07-28 Streamable HTTP `tools/list` only, JSON or bounded SSE response. Tool names are displayed, never executed or passed to the AI. No remote data is substituted for the signed fixture. Explicit user consent, 6s timeout, 64 KiB response cap, 4 checks/session/hour and 12 globally/hour. Only outcome and connector type are persisted. Real Google Drive, arbitrary custom user URLs, OAuth and arbitrary tool execution are intentionally outside this demo.
 
+### Operator readiness and follow-up report
+
+Before starting a mission, the readiness panel previews eligible distinct planner, analyst and verifier identities from the session directory. Restore permissions if a role is unavailable, or select fixture mode if live inference has not been configured. This is advisory: the server still repeats authorization and discovery, and live provider availability and quotas can change.
+
+A successfully completed, independently verified normal mission has a follow-up report containing synthetic IDs below the configured threshold and records with no eligible days. The operator can download a CSV or print a compact report (including save as PDF through the browser). Missing data is not treated as absence. Rejected, cancelled, failed, inconsistent or non-current-fixture reports cannot produce this export. This is a derived summary, not a signed certificate; it sends no messages or external actions.
+
 ### Submission draft
 See [DEMO_SCRIPT](docs/DEMO_SCRIPT.md), [editable report](docs/SUBMISSION_REPORT.md) and [one-page A4 report draft](docs/Meshmind_Submission_Report_DRAFT.pdf). Update real owner-side evidence and links after testing; the draft is not yet the final submission.
+

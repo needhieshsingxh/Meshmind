@@ -8,6 +8,8 @@ import { PreferenceControls,usePreferences } from "./preferences";
 import { AgentDirectory,DataQuality,Decisions,MissionComposer,ResultTools } from "./customer-tools";
 import { Integrations } from "./integrations";
 import { MissionEvidence } from "./mission-evidence";
+import { DecisionReport, MissionReadiness } from "./operator-tools";
+import { buildDecisionPacket, previewMissionReadiness } from "@/domain/operator-tools";
 import { scenarioLabels, scenarioDescriptions, type Scenario } from "@/domain/mission";
 import type { getRun, listAgents, listRuns } from "@/server/runs";
 
@@ -199,6 +201,8 @@ export function Workspace() {
     const url=URL.createObjectURL(blob);const link=document.createElement("a");link.href=url;link.download="meshmind-"+run.id.slice(0,8)+".json";link.click();URL.revokeObjectURL(url);
   }
   const hasActive = !!(run && active(run.state)) || history.some(item=>active(item.state)&&item.id!==run?.id);
+  const readiness=previewMissionReadiness(agents,mode,live.enabled);
+  const packet=buildDecisionPacket(run);
   const assigned = run?.assignments ?? [];
   const delegated = run?.events.some(event => event.kind === "delegate" && event.accepted) ?? false;
   const submitted = run?.events.some(event => event.kind === "submit_report" && event.accepted) ?? false;
@@ -227,7 +231,8 @@ export function Workspace() {
         <div className="workspace-title"><div><p className="eyebrow">{run?.mode==="live"?"Live Groq analyst":"Persistent fixture mode"}</p><h1>{t("Mission control","मिशन नियंत्रण")}</h1><p className="muted">{run?scenarioLabels[run.scenario as Scenario]:"Synthetic attendance analysis"} · {run?.threshold??threshold}% threshold</p></div><div className="workspace-actions">
           {run && active(run.state) ? <><button className="secondary-button stop-button" onClick={stopRun} disabled={stopping}>{stopping ? "Stopping…" : "Stop mission"}</button>{paused && <button className="primary-button" onClick={() => { setError(""); setPaused(false); }}>Resume</button>}</> : run&&<button className="secondary-button" onClick={exportEvidence}><Download size={16}/> Export evidence</button>}
         </div></div>
-        <MissionComposer threshold={threshold} setThreshold={setThreshold} mode={mode} setMode={setMode} depth={depth} setDepth={setDepth} live={live} disabled={busy||hasActive} onStart={value=>startRun("normal",value)} lastRun={run}/>
+        {!hasActive&&<MissionReadiness readiness={readiness} onOpenDirectory={()=>setTab("directory")}/>}
+        <MissionComposer threshold={threshold} setThreshold={setThreshold} mode={mode} setMode={setMode} depth={depth} setDepth={setDepth} live={live} disabled={busy||hasActive} startBlocked={!readiness.ready} onStart={value=>startRun("normal",value)} lastRun={run}/>
         <p className="run-state" role="status">{run ? run.state.toLowerCase().replaceAll("_", " ") : "No mission started"} {run && <code>· {run.id.slice(0, 8)} · v{run.version}</code>}</p>
         <div className="mission-layout">
           <section className="mission-canvas" aria-label="Discovered agents"><div className="canvas-header"><span>Agent network</span><span>{assigned.length}/3 assigned</span></div><div className="mission-grid" aria-hidden="true"/><div className="mission-roles">{["PLANNER", "ANALYST", "VERIFIER"].map((role, index) => {
@@ -236,6 +241,7 @@ export function Workspace() {
           })}</div><p className="canvas-caption">{assigned.length ? "Selected from your session registry" : "Start a mission to discover the agents automatically."}</p></section>
           <aside className="mission-inspector"><h2>Agent inspector</h2>{agent ? <><h3>{agent.name}</h3><p className="muted">{agent.ownerLabel}</p><dl><dt>Reputation</dt><dd>{agent.reputation}/100</dd><dt>Capabilities</dt><dd>{agent.capabilities.join(", ")}</dd><dt>Permissions</dt><dd>{agent.permissions.join(", ")}</dd><dt>Public key fingerprint</dt><dd className="fingerprint">{agent.fingerprint}</dd><dt>Registry state</dt><dd>{agent.enabled ? "Enabled" : "Disabled"}</dd>{assigned.find(a => a.agentId === agent.id) && <><dt>Selection rationale</dt><dd>{assigned.find(a => a.agentId === agent.id)?.reason}</dd></>}</dl></> : <p>No registry loaded.</p>}<div className="agent-selectors">{agents.map(item => <button key={item.id} className={item.id === agent?.id ? "agent-current" : ""} onClick={() => setSelectedAgent(item.id)}>{item.name}</button>)}</div></aside>
         </div>
+        {packet&&<DecisionReport packet={packet}/>}
         <div className="mission-detail-grid"><section className="pane"><h2>Action history</h2>{run?.events.length ? <ol className="event-list">{run.events.map(event => <li key={event.id}><span className={event.accepted ? "success" : "danger"}>{event.accepted ? <Check size={16} aria-hidden="true"/> : <X size={16} aria-hidden="true"/>}</span><div><strong>{event.kind.replaceAll("_", " ")}</strong><p>{event.reason}</p><time>{new Date(String(event.createdAt)).toLocaleTimeString()}</time>{event.envelope && <details><summary>Signature and evidence</summary><pre>{JSON.stringify({ envelope: event.envelope, evidence: event.evidence }, null, 2)}</pre></details>}</div></li>)}</ol> : <p className="muted">Events appear as the actual mission advances.</p>}</section>
           <section className="pane"><h2>{t("Mission evidence","मिशन साक्ष्य")}</h2><MissionEvidence run={run} agents={agents}/>{run?.discovery&&<details><summary>Discovery candidate ranking and rejection reasons</summary><pre>{JSON.stringify(run.discovery,null,2)}</pre></details>}</section></div>
         <ResultTools key={run?.id} run={run}/>
@@ -254,3 +260,4 @@ export function Workspace() {
     </main>
   </>;
 }
+
