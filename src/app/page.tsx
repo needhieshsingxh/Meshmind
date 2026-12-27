@@ -14,7 +14,7 @@ export default function Home() {
           <h1><LocalText en="Intelligence works better " hi="बुद्धिमत्ता बेहतर काम करती है "/><span><LocalText en="together." hi="एक साथ।"/></span></h1>
           <p className="intro"><LocalText en="Delegate work to specialized agents, see why they were chosen, and verify the result before you trust it." hi="विशेषज्ञ एजेंटों को काम सौंपें, उनके चयन का कारण जानें और परिणाम पर भरोसा करने से पहले उसे सत्यापित करें।"/></p>
           <div className="hero-actions"><Link className="primary-button" href="/workspace"><LocalText en="Open demo workspace" hi="डेमो कार्यस्थल खोलें"/> <ArrowUpRight size={18} aria-hidden="true"/></Link><Link className="secondary-button" href="/preview"><LocalText en="Inspect fixture" hi="नमूना डेटा देखें"/></Link></div>
-          <p className="subnote">Development preview · synthetic data only</p>
+          <p className="subnote"><Link className="text-link" href="/workspace?entry=signup">Create a demo account</Link> · Synthetic data only</p>
         </div>
         <NetworkPreview/>
       </section>

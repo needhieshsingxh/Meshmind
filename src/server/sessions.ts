@@ -28,7 +28,7 @@ export async function lockActiveSession(tx: Prisma.TransactionClient, sessionId:
   const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "meshmind"."DemoSession" WHERE id = ${sessionId}::uuid AND "expiresAt" > NOW() FOR UPDATE`;
   if (rows.length !== 1) throw new ApiError(401, "session_expired");
 }
-export async function createGuest(accessCode: string) {
+export async function createGuest(accessCode: string, account?:{authUserId:string;handle:string}) {
   const config = requireBackendConfig();
   if (!constantTimeCode(accessCode, config.accessCode)) throw new ApiError(403, "invalid_access_code");
   const id = randomUUID();
@@ -57,6 +57,7 @@ export async function createGuest(accessCode: string) {
       };
     });
     await tx.agent.createMany({ data: agents });
+    if(account)await tx.demoAccount.create({data:{...account,sessionId:id}});
   });
   return { token, expiresAt };
 }

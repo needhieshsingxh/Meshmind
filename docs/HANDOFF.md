@@ -1,5 +1,5 @@
-# Current handoff — accounts, integrations and release
-The owner verified the original real Supabase backend smoke suite. Persistent Attack Lab, bounded Groq analyst mode and the customer workspace now pass expanded local HTTP and browser tests. Both additive DB migrations applied and constraints verified.
-1. Owner runs expanded `npm run test:backend` against local server connected to Supabase; opt in to live only with verified free-tier access, rotate exposed credentials, and run `npm run test:live` once.
-2. Implement gated synthetic accounts and bounded allowlisted integration discovery; do not accept real student data or arbitrary URLs.
-3. Prepare deployment and final demonstration; verify every advertised function. Public release only after credential and provider configuration checks. Distinguish implemented, locally tested and owner-verified.
+# Current handoff — final owner verification
+Core and customer features, synthetic account access and bounded connectors have been implemented and tested against a disposable local database. Four additive Supabase migrations are applied and checked. The owner previously passed the real normal mission smoke; expanded attack/connector tests and actual external providers still require owner-side configuration.
+1. Follow MORNING_CHECKLIST.md. Rotate exposed credentials before release. Confirm the actual current schema, run both backend smoke commands, test browser features.
+2. Test opt-in Groq, synthetic accounts and any owner-configured trusted endpoint only if free and authorized; retain guest/fixture fallback as clearly labeled independent mode. No arbitrary remote tool calls or real Google Drive.
+3. Deploy after reviewing the cost/access constraints. Use DEMO_SCRIPT.md and SUBMISSION_REPORT.md, update pending evidence, record in the user's own voice, and freeze a tested commit.

@@ -2,6 +2,7 @@ import { type NextRequest } from "next/server";
 import { z } from "zod";
 import { ApiError } from "@/server/config";
 import { apiFailure, enforceOrigin, json, readJson, SESSION_COOKIE } from "@/server/http";
+import { accountsAvailable } from "@/server/accounts";
 import { createGuest, currentSession } from "@/server/sessions";
 
 export const runtime = "nodejs";
@@ -9,7 +10,7 @@ export const dynamic = "force-dynamic";
 export async function GET(request: NextRequest) {
   try {
     const session = await currentSession(request);
-    return json({ authenticated: !!session, expiresAt: session?.expiresAt ?? null });
+    return json({ authenticated: !!session, expiresAt: session?.expiresAt ?? null, accountEnabled: accountsAvailable() });
   } catch (error) { return apiFailure(error); }
 }
 export async function POST(request: NextRequest) {

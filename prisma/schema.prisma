@@ -37,8 +37,32 @@ model DemoSession {
   runCount  Int      @default(0)
   agents    Agent[]
   runs      Run[]
+  account   DemoAccount?
+  integrations IntegrationEvent[]
 
   @@index([expiresAt])
+  @@schema("meshmind")
+}
+
+model DemoAccount {
+  authUserId String @id @db.Uuid
+  handle String @unique @db.VarChar(24)
+  sessionId String @unique @db.Uuid
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  session DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@schema("meshmind")
+}
+
+model IntegrationEvent {
+  id String @id @default(uuid()) @db.Uuid
+  sessionId String @db.Uuid
+  kind String @db.VarChar(8)
+  outcome String @db.VarChar(8)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  session DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
   @@schema("meshmind")
 }
 

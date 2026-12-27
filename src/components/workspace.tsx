@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ArrowUpRight, Check, X, Network, FlaskConical, Users, History, Inbox, Database, ShieldCheck, Settings2, ChartNoAxesCombined, Download } from "lucide-react";
+import { ArrowUpRight, Check, X, Network, FlaskConical, Users, History, Inbox, Database, ShieldCheck, Settings2, ChartNoAxesCombined, Download, Cable } from "lucide-react";
 import { Brand } from "./brand";
 import { PreferenceControls,usePreferences } from "./preferences";
 import { AgentDirectory,DataQuality,Decisions,MissionComposer,ResultTools } from "./customer-tools";
+import { Integrations } from "./integrations";
 import { MissionEvidence } from "./mission-evidence";
 import { scenarioLabels, scenarioDescriptions, type Scenario } from "@/domain/mission";
 import type { getRun, listAgents, listRuns } from "@/server/runs";
@@ -15,6 +16,10 @@ type Agent = Awaited<ReturnType<typeof listAgents>>[number];
 type RunSummary = Awaited<ReturnType<typeof listRuns>>[number];
 const active = (state: string) => ["QUEUED", "DISCOVERING", "ANALYZING", "VERIFYING"].includes(state);
 const messages: Record<string, string> = {
+  account_not_enabled:"Managed account access is not configured by the owner.",
+  account_credentials_rejected:"Account or credentials not accepted. Check the synthetic handle and password.",
+  account_provider_unavailable:"The account provider could not complete the request.",
+  account_quota_reached:"Account request limit reached; try again next hour.",
   backend_not_configured: "The persistent workspace is not configured yet. Set the server environment variables or inspect the read-only fixture.",
   invalid_access_code: "That demo access code is not valid.",
   session_quota_reached: "The demo-session limit has been reached for this hour.",
@@ -48,10 +53,14 @@ function friendly(error: unknown) { return error instanceof Error ? error.messag
 
 export function Workspace() {
   const {t}=usePreferences();
-  const [tab,setTab]=useState<"mission"|"directory"|"lab"|"history"|"decisions"|"data"|"privacy"|"settings">("mission");
+  const [tab,setTab]=useState<"mission"|"directory"|"lab"|"history"|"decisions"|"data"|"privacy"|"settings"|"integrations">("mission");
   const [depth,setDepth]=useState<"standard"|"thorough">("standard");
   const [session, setSession] = useState<"loading" | "guest" | "active">("loading");
   const [accessCode, setAccessCode] = useState("");
+  const [entry,setEntry]=useState<"guest"|"signup"|"login">("guest");
+  const [accountEnabled,setAccountEnabled]=useState(false);
+  const [handle,setHandle]=useState("");
+  const [password,setPassword]=useState("");
   const [agents, setAgents] = useState<Agent[]>([]);
   const [history, setHistory] = useState<RunSummary[]>([]);
   const [run, setRun] = useState<Run | null>(null);
@@ -93,8 +102,8 @@ export function Workspace() {
 
   useEffect(() => {
     const controller = new AbortController();
-    request<{ authenticated: boolean }>("/api/session", { signal: controller.signal })
-      .then(result => result.authenticated ? hydrateWorkspace(controller.signal) : setSession("guest"))
+    request<{ authenticated: boolean;accountEnabled:boolean }>("/api/session", { signal: controller.signal })
+      .then(result => {setAccountEnabled(result.accountEnabled);if(new URLSearchParams(window.location.search).get("entry")==="signup")setEntry("signup");return result.authenticated ? hydrateWorkspace(controller.signal) : setSession("guest");})
       .catch(err => { if (!controller.signal.aborted) { setSession("guest"); setFailure(err); } });
     return () => controller.abort();
   }, [hydrateWorkspace, setFailure]);
@@ -131,10 +140,12 @@ export function Workspace() {
   async function openGuest(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); setBusy(true); setError("");
     try {
-      await request("/api/session", { method: "POST", body: { accessCode } });
+      if(entry==="guest")await request("/api/session", { method:"POST",body:{accessCode} });
+      else await request("/api/session/account",{method:"POST",body:{action:entry,handle,password,...(entry==="signup"?{accessCode}:{})}});
+      setPassword("");
       setAccessCode("");
       await hydrateWorkspace();
-    } catch (err) { setFailure(err); }
+    } catch (err) { setPassword("");setFailure(err); }
     finally { setBusy(false); }
   }
   async function startRun(scenario:Scenario="normal",selectedThreshold=threshold) {
@@ -196,14 +207,18 @@ export function Workspace() {
     <header className="site-header app-bar"><Brand/><nav aria-label="Workspace navigation"><Link href="/preview">{t("Fixture preview","नमूना डेटा")}</Link><PreferenceControls/>{session === "active" && <button onClick={logout} disabled={busy}>{t("End session","सत्र समाप्त करें")}</button>}</nav></header>
     <main className={"workspace-page "+(session==="active"?"workspace-shell":"")}>
       {session === "loading" ? <p aria-live="polite">Checking demo session…</p> : session === "guest" ? <section className="guest-panel">
-        <p className="eyebrow">Controlled synthetic demo</p><h1>Enter the workspace.</h1>
-        <p className="intro">A temporary, isolated demo session. Use the access code configured by the project owner; no personal information or regular account password is needed.</p>
-        <form onSubmit={openGuest}><label htmlFor="access-code">Demo access code</label><input id="access-code" type="password" autoComplete="off" required maxLength={256} value={accessCode} onChange={e => setAccessCode(e.target.value)}/><button className="primary-button" disabled={busy}>{busy ? "Opening…" : "Open demo"}</button></form>
+        <p className="eyebrow">Controlled synthetic demo</p><h1>{entry==="signup"?"Create a demo account.":entry==="login"?"Welcome back.":"Enter the workspace."}</h1>
+        <p className="intro">{entry==="guest"?"A temporary, isolated demo session. Use the access code configured by the project owner.":"Use a made-up handle and a new demo-only password. No email or personal details. Returning accounts retain mission history."}</p>
+        <div className="entry-tabs">{(["guest","signup","login"] as const).map(item=><button key={item} type="button" aria-pressed={entry===item} className={entry===item?"active-entry":""} onClick={()=>{setEntry(item);setPassword("");setError("");}}>{item==="guest"?"Guest":item==="signup"?"Sign up":"Sign in"}</button>)}</div>
+        {entry!=="guest"&&!accountEnabled&&<p className="muted">Managed accounts require owner configuration. Guest access still works.</p>}
+        <form onSubmit={openGuest}>{entry!=="guest"&&<><label htmlFor="handle">Synthetic handle</label><input id="handle" required minLength={3} maxLength={24} pattern="[a-z][a-z0-9-]*" autoComplete="username" value={handle} onChange={e=>setHandle(e.target.value)} placeholder="demo-operator"/><label htmlFor="account-password">Demo-only password</label><input id="account-password" required type="password" minLength={12} maxLength={128} autoComplete={entry==="signup"?"new-password":"current-password"} value={password} onChange={e=>setPassword(e.target.value)}/></>}
+        {entry!=="login"&&<><label htmlFor="access-code">Demo access code</label><input id="access-code" type="password" autoComplete="off" required maxLength={256} value={accessCode} onChange={e => setAccessCode(e.target.value)}/></>}
+        <button className="primary-button" disabled={busy||entry!=="guest"&&!accountEnabled}>{busy?"Opening…":entry==="guest"?"Open demo":entry==="signup"?"Create account":"Sign in"}</button></form>
         {error && <p className="workspace-error guest-error" role="alert">{error}</p>}
         <Link className="text-link" href="/preview">Continue to the read-only preview instead <ArrowUpRight size={15} aria-hidden="true"/></Link>
       </section> : <>
         <aside className="workspace-sidebar"><div className="sidebar-brand"><span>WORKSPACE</span><strong>{t("Mission network","मिशन नेटवर्क")}</strong></div><nav aria-label="Workspace sections">{([
-          ["mission","Mission control","मिशन नियंत्रण",Network],["directory","Agent directory","एजेंट निर्देशिका",Users],["lab","Attack Lab","सुरक्षा प्रयोगशाला",FlaskConical],["history","Run history","मिशन इतिहास",History],["decisions","Decision inbox","निर्णय इनबॉक्स",Inbox],["data","Data quality","डेटा गुणवत्ता",Database],["privacy","Privacy center","गोपनीयता केंद्र",ShieldCheck],["settings","Preferences","प्राथमिकताएं",Settings2]
+          ["mission","Mission control","मिशन नियंत्रण",Network],["directory","Agent directory","एजेंट निर्देशिका",Users],["lab","Attack Lab","सुरक्षा प्रयोगशाला",FlaskConical],["history","Run history","मिशन इतिहास",History],["decisions","Decision inbox","निर्णय इनबॉक्स",Inbox],["data","Data quality","डेटा गुणवत्ता",Database],["integrations","Integrations","एकीकरण",Cable],["privacy","Privacy center","गोपनीयता केंद्र",ShieldCheck],["settings","Preferences","प्राथमिकताएं",Settings2]
         ] as const).map(([key,en,hi,Icon])=><button key={key} aria-current={tab===key?"page":undefined} className={tab===key?"sidebar-current":""} onClick={()=>setTab(key)}><Icon size={17}/><span>{t(en,hi)}</span>{key==="decisions"&&history.some(item=>(item.state==="REJECTED"||item.state==="FAILED")&&!item.reviewedAt)&&<i/>}</button>)}</nav><div className="sidebar-footer"><span className="success">●</span> {t("Isolated demo session","सुरक्षित डेमो सत्र")}<small>{agents.filter(agent=>agent.enabled).length} {t("enabled agents","सक्रिय एजेंट")}</small></div></aside>
         <div className="workspace-content">
         {error&&<p className="workspace-error" role="alert">{error}</p>}
@@ -230,7 +245,8 @@ export function Workspace() {
         {tab==="history"&&<section className="customer-panel"><h2>{t("Run history","मिशन इतिहास")}</h2><p className="muted">Your isolated mission records; select a completed run to inspect the evidence.</p>{history.length?<div className="table-wrap"><table><thead><tr><th>Mission</th><th>Mode</th><th>Status</th><th>Threshold</th><th>Created</th></tr></thead><tbody>{history.map(item=><tr key={item.id}><td><button className="table-link" disabled={busy||hasActive&&item.id!==run?.id} onClick={()=>selectRun(item.id)}>{scenarioLabels[item.scenario as Scenario]}<small>{item.id.slice(0,8)}</small></button></td><td>{item.mode}</td><td>{item.state}</td><td>{item.threshold}%</td><td>{new Date(String(item.createdAt)).toLocaleString()}</td></tr>)}</tbody></table></div>:<p className="muted">No past missions.</p>}</section>}
         {tab==="decisions"&&<Decisions history={history} onOpen={selectRun} onReview={acknowledge} busy={busy}/>}
         {tab==="data"&&<DataQuality/>}
-        {tab==="privacy"&&<section className="customer-panel"><h2>{t("Privacy center","गोपनीयता केंद्र")}</h2><p className="muted">This demo uses isolated, synthetic data. No browser access to database credentials or private keys.</p><div className="privacy-layout"><article><h3>Data access</h3><p>Selected run: {run?.id.slice(0,8)??"none"}</p><ul className="result-checks">{run?.events.filter(event=>["delegate","submit_report","verify_report","inference_started","inference_finished"].includes(event.kind)).map(event=><li key={event.id}><ShieldCheck size={16}/><span>{event.kind.replaceAll("_"," ")} · {event.reason}</span></li>)}</ul><p className="muted">Live mode sends only the synthetic fixture and threshold to the configured Groq endpoint. Typed instructions and voice transcripts stay in the browser.</p></article><article><h3>Agent access</h3>{agents.map(item=><div className="privacy-agent" key={item.id}><span>{item.name} <small>{item.permissions.join(", ")||"no permissions"}</small></span><button className="compact-button" disabled={busy||hasActive} onClick={()=>toggleAgent(item.id,!item.enabled)}>{item.enabled?"Revoke":"Restore"}</button></div>)}{hasActive&&<p className="muted">Stop the active mission before changing agent access.</p>}</article></div><button className="secondary-button" onClick={logout} disabled={busy}>End this session</button></section>}
+        {tab==="integrations"&&<Integrations/>}
+        {tab==="privacy"&&<section className="customer-panel"><h2>{t("Privacy center","गोपनीयता केंद्र")}</h2><p className="muted">This demo uses isolated, synthetic data. No browser access to database credentials or private keys.</p><div className="privacy-layout"><article><h3>Data access</h3><p>Selected run: {run?.id.slice(0,8)??"none"}</p><ul className="result-checks">{run?.events.filter(event=>["delegate","submit_report","verify_report","inference_started","inference_finished"].includes(event.kind)).map(event=><li key={event.id}><ShieldCheck size={16}/><span>{event.kind.replaceAll("_"," ")} · {event.reason}</span></li>)}</ul><p className="muted">Live mode sends only the synthetic fixture and threshold to the configured Groq endpoint. Typed instructions are parsed locally. If you opt into voice, your browser may send audio to its recognition provider; Meshmind submits only the threshold.</p></article><article><h3>Agent access</h3>{agents.map(item=><div className="privacy-agent" key={item.id}><span>{item.name} <small>{item.permissions.join(", ")||"no permissions"}</small></span><button className="compact-button" disabled={busy||hasActive} onClick={()=>toggleAgent(item.id,!item.enabled)}>{item.enabled?"Revoke":"Restore"}</button></div>)}{hasActive&&<p className="muted">Stop the active mission before changing agent access.</p>}</article></div><button className="secondary-button" onClick={()=>setTab("integrations")}>View connection activity</button> <button className="secondary-button" onClick={logout} disabled={busy}>End this session</button></section>}
         {tab==="settings"&&<section className="customer-panel"><h2>{t("Preferences","प्राथमिकताएं")}</h2><p className="muted">Appearance and language are stored on this device. Choose verification depth and analyst mode in the mission composer.</p><div className="settings-row"><div><h3>Appearance and language</h3><p>English / हिंदी · dark / light</p></div><PreferenceControls/></div><div className="settings-row"><div><h3>Live inference</h3><p>{live.enabled?live.model+" · enabled by owner":"Not enabled. Fixture mode remains available."}</p></div><span className={live.enabled?"success":"muted"}>{live.enabled?"Available":"Disabled"}</span></div><details open><summary>Contextual help</summary><p>Discover selects enabled agents with the required capability and permission. Reports are independently checked before reputation is credited. Attack Lab uses synthetic identities; rejected tests are expected when defenses pass. The decision inbox records acknowledgement only.</p></details></section>}
         </div>
       </>}
