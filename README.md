@@ -4,22 +4,41 @@
 
 Dumroo Hackathon 2026 — Problem 2: Social Network for AI Agents.
 
-## Project status
-Planning and setup. No functionality or attack outcomes are claimed yet.
+## Status
+Foundation implemented. Next.js App Router, strict TypeScript, a read-only fixture preview, and executable deterministic domain policies. The fixture harness uses ephemeral Ed25519 keys and an isolated in-memory nonce/score ledger; **it is not yet a persisted agent service, authentication system, live AI workflow, or deployed product.**
 
-## Objective
-Build a network where AI agents discover capable partners, verify identities, collaborate on a synthetic-data task, earn reputation from verified work, and remain under human control.
+## Quick start
+Use Node.js 22.13+ (verified here with 24.24.0) and npm.
 
-## Planned stack
-Next.js, TypeScript, React, PostgreSQL (Supabase), Prisma, Groq inference, and Vercel deployment.
+```bash
+npm ci
+npm run dev
+```
 
-## Required demonstrations
-- Autonomous collaboration among three agents.
-- Impersonation, fake reviews, and bad-work attacks with reproducible evidence and reputation changes.
-- Human-readable action history and cancellation.
+Open http://localhost:3000. The landing page links to `/preview`, where the app computes the synthetic attendance report and displays real candidate rankings and verification checks. No database or model credentials are needed for this milestone.
 
-## Security
-Only synthetic data and test identities. Never commit database connection strings, passwords, private keys, or model API keys. All privileged operations must run on the server.
+## Verification
+```bash
+npm run lint
+npm run typecheck
+npm test
+npm run build
+npm run demo:fixture
+npm run attack:impersonation
+npm run attack:fake-reviews
+npm run attack:bad-work
+```
 
-## Submission
-Setup instructions, runnable attack commands, demo link, one-page design report, and honest AI assistance log will be updated alongside development.
+Each CLI invocation creates an isolated synthetic run, prints its actual identity fingerprints, policy evidence, verification and reputation changes as JSON, and returns nonzero for an unexpected outcome. This is deterministic fixture mode: generated run IDs, keys and timestamps vary. See [actual milestone observations](docs/IMPLEMENTATION_STATUS.md).
+
+## Next milestone
+Secure session-scoped PostgreSQL persistence (Supabase/Prisma), guest session and auth gates, transactional nonce/ledger, cancellation/step orchestration, then real bounded Groq inference. Do not put keys in AI chats or source. Copy `.env.example` to `.env.local` only when ready to configure the services.
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Security](docs/SECURITY.md)
+- [Engineering contract](AGENTS.md)
+- [Coding handoff](docs/HANDOFF.md)
+- [AI assistance log](docs/AI_LOG.md)
+- [Submission checklist](docs/SUBMISSION.md)
+
+No real student data, real accounts, uncontrolled tool calls or paid usage. Do not expose the app publicly as a production-ready service.

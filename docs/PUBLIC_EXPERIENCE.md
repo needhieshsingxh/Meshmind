@@ -26,3 +26,6 @@ References:
 https://supabase.com/docs/reference/javascript/auth-admin-createuser
 https://supabase.com/docs/guides/auth/auth-anonymous
 https://supabase.com/docs/guides/auth/rate-limits
+
+## Approved cinematic visual refinement (27 Dec 2026)
+Inspired by the motion/lighting quality of the Nexa reference (https://dribbble.com/shots/26152814-Nexa-Ai-Agents-Landing-page-web-design-3D-Animation), not its layout, assets or branding. Build original carbon/orange agent objects and connection pulses, optional scroll storytelling and a lightweight fallback. Dark/ivory identity remains consistent with DESIGN. Lazy-load a scene only after the core mission is complete; prefer reduced motion and a lightweight mobile representation. The foundation landing route is not the final cinematic design. Do not show signed/live activity unless actually supported. The final voice feature will need a narrowly scoped microphone permissions policy; it remains disabled at baseline.

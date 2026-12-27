@@ -1,0 +1,42 @@
+{
+  "name": "meshmind",
+  "version": "0.1.0",
+  "description": "Trust-first network for AI agents",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "next typegen && tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "demo:fixture": "node --import tsx scripts/run-fixture.ts normal",
+    "attack:impersonation": "node --import tsx scripts/run-fixture.ts impersonation",
+    "attack:fake-reviews": "node --import tsx scripts/run-fixture.ts fake-reviews",
+    "attack:bad-work": "node --import tsx scripts/run-fixture.ts bad-work"
+  },
+  "private": true,
+  "dependencies": {
+    "lucide-react": "1.96.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "4.3.5",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "eslint": "9.39.5",
+    "eslint-config-next": "16.5.3",
+    "postcss": "8.5.35",
+    "tailwindcss": "4.3.5",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}
