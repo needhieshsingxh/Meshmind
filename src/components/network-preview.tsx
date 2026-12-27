@@ -1,15 +1,40 @@
 import { discoverTeam } from "@/domain/discovery";
 import { agentFixture } from "@/fixtures/agents";
+import { attendanceFixture } from "@/fixtures/attendance";
+import { analyzeAttendance, verifyAttendance } from "@/domain/attendance";
+import { CinematicPreview, type WalkthroughStep } from "./cinematic-preview";
 
 export function NetworkPreview() {
   const team = discoverTeam(agentFixture, "atlas");
-  return <div className="network-visual" aria-label="Illustration of the synthetic fixture team, selected using the discovery policy">
-    <div className="network-grid" aria-hidden="true"/>
-    <div className="orbit orbit-outer" aria-hidden="true"/><div className="orbit orbit-inner" aria-hidden="true"/>
-    <div className="link-line line-one" aria-hidden="true"/><div className="link-line line-two" aria-hidden="true"/>
-    <div className="node node-planner"><span className="node-core" aria-hidden="true"/><div><strong>{team.planner.name}</strong><small>Planner</small></div></div>
-    <div className="node node-analyst"><span className="node-core" aria-hidden="true"/><div><strong>{team.analyst.selected?.name ?? "Unavailable"}</strong><small>Analyst</small></div></div>
-    <div className="node node-verifier"><span className="node-core" aria-hidden="true"/><div><strong>{team.verifier.selected?.name ?? "Unavailable"}</strong><small>Verifier</small></div></div>
-    <span className="preview-label">SYNTHETIC NETWORK PREVIEW</span>
-  </div>;
+  const report = analyzeAttendance(attendanceFixture);
+  const verification = verifyAttendance(attendanceFixture, report);
+  const chosen = team.analyst.selected;
+  const verifier = team.verifier.selected;
+  const steps: [WalkthroughStep, WalkthroughStep, WalkthroughStep] = [
+    {
+      phase: "Discover", name: team.planner.name, role: "Planner", activity: "Find eligible agents",
+      detail: "Capability, permissions and reputation determine the team. The planner does not choose agents by name.",
+      evidence: [
+        { label: "Analyst selected", value: chosen?.name ?? "Unavailable" },
+        { label: "Verifier selected", value: verifier?.name ?? "Unavailable" },
+      ],
+    },
+    {
+      phase: "Collaborate", name: chosen?.name ?? "Unavailable", role: "Analyst", activity: "Analyze attendance",
+      detail: "The selected analyst examines the synthetic records and produces a structured report using the mission threshold.",
+      evidence: [
+        { label: "Student records", value: String(report.students) },
+        { label: "Below " + report.threshold + "%", value: String(report.flaggedIds.length) },
+      ],
+    },
+    {
+      phase: "Verify", name: verifier?.name ?? "Unavailable", role: "Verifier", activity: "Check the report",
+      detail: "An independent calculation checks the report against the fixture rather than trusting the analyst's claim.",
+      evidence: [
+        { label: "Independent checks", value: verification.checks.filter(check => check.pass).length + "/" + verification.checks.length },
+        { label: "Fixture result", value: verification.pass ? "Verified" : "Rejected" },
+      ],
+    },
+  ];
+  return <CinematicPreview steps={steps}/>;
 }

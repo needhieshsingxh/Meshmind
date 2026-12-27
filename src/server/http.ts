@@ -5,7 +5,7 @@ import { isSameOrigin } from "@/domain/session-security";
 
 export const SESSION_COOKIE = "meshmind_session";
 export function enforceOrigin(request: NextRequest) {
-  if (!configuredOrigin()) throw new ApiError(503, "backend_not_configured");
+  if (!configuredOrigin()) throw new ApiError(503, "backend_not_configured", [{ variable: "APP_ORIGIN", message: "Set the exact application origin." }]);
   if (!isSameOrigin(request.headers.get("origin"), configuredOrigin())) throw new ApiError(403, "origin_denied");
 }
 export async function readJson(request: NextRequest, maxBytes = 2048): Promise<unknown> {
@@ -37,7 +37,7 @@ export function json(data: unknown, status = 200) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store, private" } });
 }
 export function apiFailure(error: unknown) {
-  if (error instanceof ApiError) return json({ error: error.code }, error.status);
+  if (error instanceof ApiError) return json({ error: error.code, ...(process.env.NODE_ENV === "development" && error.configIssues ? { configIssues: error.configIssues } : {}) }, error.status);
   // Never print error details/request bodies/connection URLs/credentials.
   console.error("Meshmind API: unexpected server error");
   return json({ error: "server_error" }, 500);

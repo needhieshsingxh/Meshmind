@@ -16,13 +16,13 @@
     "attack:bad-work": "node --import tsx scripts/run-fixture.ts bad-work",
     "db:generate": "prisma generate",
     "db:validate": "prisma validate",
-    "test:backend": "node --import tsx scripts/smoke-backend.ts"
+    "test:backend": "node --import tsx scripts/smoke-backend.ts",
+    "config:check": "node --import tsx scripts/check-config.ts"
   },
   "private": true,
   "dependencies": {
     "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
-    "@react-three/fiber": "9.8.2",
     "dotenv": "18.0.10",
     "lucide-react": "1.96.0",
     "next": "16.5.3",
@@ -30,7 +30,6 @@
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "server-only": "0.0.1",
-    "three": "0.188.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
@@ -39,7 +38,6 @@
     "@types/pg": "8.23.1",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "@types/three": "0.188.0",
     "eslint": "10.17.0",
     "eslint-config-next": "16.5.3",
     "postcss": "8.5.35",

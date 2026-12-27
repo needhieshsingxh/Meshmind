@@ -5,7 +5,7 @@
 Dumroo Hackathon 2026 — Problem 2: Social Network for AI Agents.
 
 ## Status
-Next.js foundation, original animated 3D homepage, read-only fixture preview, session-gated persistent fixture workspace, signed three-agent mission, and isolated executable attack harness. The real Supabase schema has been migrated; the API-to-database flow was verified against a disposable local PGlite Postgres-protocol instance. **Live Groq inference, persistent attack scenarios and managed signup are not implemented yet.**
+Next.js foundation, original interactive animated mission graph, read-only fixture preview, session-gated persistent fixture workspace, signed three-agent mission, and isolated executable attack harness. The real Supabase schema has been migrated; the API-to-database flow was verified against a disposable local PGlite Postgres-protocol instance. **Live Groq inference, persistent attack scenarios and managed signup are not implemented yet.**
 
 ## Quick start
 
@@ -16,7 +16,7 @@ npm ci
 npm run dev
 ```
 
-Open http://localhost:3000. The homepage's animated agent sculpture is an original WebGL concept visualization, not live mission activity. It falls back to a lightweight topology for mobile, reduced motion, and unavailable graphics. The read-only `/preview` requires no credentials.
+Open http://localhost:3000. The homepage uses one interactive, depth-styled agent graph throughout desktop, mobile, paused and reduced-motion states. Click an agent or stage to inspect actual computed synthetic fixture evidence, or play the guided mission walkthrough. It is not live mission activity. The read-only `/preview` requires no credentials.
 
 ## Persistent demo setup (existing Meshmind project)
 
@@ -27,7 +27,12 @@ Open http://localhost:3000. The homepage's animated agent sculpture is an origin
    ```
    Do not share or commit the generated value, the access code, or database URLs. Groq is reserved for the next milestone.
 3. The existing Meshmind database already has migration `20261227181324_meshmind_private_schema_v1` applied. **Do not reapply it or run Prisma migrate/db push on this project.** Supabase SQL migrations are authoritative; Prisma schema generates the typed client. For a new empty Supabase project, apply the tracked SQL migration once and verify it; never reset a shared DB.
-4. Restart the dev server. Open `/workspace`, enter your chosen demo access code, and start a mission. Each session is isolated, expires after eight hours, and has a ten-mission limit. The creation gate limits sessions to 20 per hour. No email, real account or personal data needed.
+4. Check configuration before starting the server:
+   ```bash
+   npm run config:check -- --connect
+   ```
+   This reports invalid variable names without printing values and checks database connectivity and the Meshmind schema read-only. `DIRECT_URL` and `GROQ_API_KEY` are not required for the current fixture workspace. Keep access code and encryption secret separate; the code can contain special characters (use quotes in .env.local). Choose a new access code if you have shared it. A literal dollar sign in a Next.js env file must be escaped as `\$`. Never send secret values to anyone.
+5. Restart the dev server. Open `/workspace`, enter your chosen demo access code, and start a mission. Each session is isolated, expires after eight hours, and has a ten-mission limit. The creation gate limits sessions to 20 per hour. No email, real account or personal data needed.
 
 `npm run test:backend` runs against the server at APP_ORIGIN with the configured demo code (two isolated synthetic sessions, normal and cancelled missions; sessions revoked afterwards). This test creates synthetic DB records. Agent keys are encrypted at rest, not exported to clients. Do not rotate the encryption secret while old demo sessions need to resume.
 

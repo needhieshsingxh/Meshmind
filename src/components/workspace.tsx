@@ -22,15 +22,19 @@ const messages: Record<string, string> = {
   server_error: "The server could not complete the request. Check the database connection and try again.",
 };
 class RequestError extends Error {
-  constructor(public code: string, public status: number) { super(messages[code] ?? code.replaceAll("_", " ")); }
+  constructor(public code: string, public status: number, issues?: { variable: string; message: string }[]) {
+    super(code === "backend_not_configured"
+      ? issues?.length ? "Check .env.local: " + issues.map(issue => issue.variable + " — " + issue.message).join(" ") : "The server configuration is incomplete. Run npm run config:check locally, then restart."
+      : messages[code] ?? code.replaceAll("_", " "));
+  }
 }
 async function request<T>(path: string, options?: { method?: "GET" | "POST"; body?: object; signal?: AbortSignal }): Promise<T> {
   const response = await fetch(path, {
     method: options?.method ?? "GET", cache: "no-store", signal: options?.signal,
     ...(options?.body !== undefined ? { headers: { "Content-Type": "application/json" }, body: JSON.stringify(options.body) } : {}),
   });
-  const data = await response.json() as T & { error?: string };
-  if (!response.ok) throw new RequestError(data.error ?? "server_error", response.status);
+  const data = await response.json() as T & { error?: string; configIssues?: { variable: string; message: string }[] };
+  if (!response.ok) throw new RequestError(data.error ?? "server_error", response.status, data.configIssues);
   return data;
 }
 function friendly(error: unknown) { return error instanceof Error ? error.message : "Unexpected error"; }
@@ -162,6 +166,7 @@ export function Workspace() {
         <p className="eyebrow">Controlled synthetic demo</p><h1>Enter the workspace.</h1>
         <p className="intro">A temporary, isolated demo session. Use the access code configured by the project owner; no personal information or regular account password is needed.</p>
         <form onSubmit={openGuest}><label htmlFor="access-code">Demo access code</label><input id="access-code" type="password" autoComplete="off" required maxLength={256} value={accessCode} onChange={e => setAccessCode(e.target.value)}/><button className="primary-button" disabled={busy}>{busy ? "Opening…" : "Open demo"}</button></form>
+        {error && <p className="workspace-error guest-error" role="alert">{error}</p>}
         <Link className="text-link" href="/preview">Continue to the read-only preview instead <ArrowUpRight size={15} aria-hidden="true"/></Link>
       </section> : <>
         <div className="workspace-title"><div><p className="eyebrow">Persistent fixture mode</p><h1>Mission control</h1><p className="muted">Synthetic attendance analysis · 75% threshold</p></div><div className="workspace-actions">
@@ -178,7 +183,7 @@ export function Workspace() {
         <div className="mission-detail-grid"><section className="pane"><h2>Action history</h2>{run?.events.length ? <ol className="event-list">{run.events.map(event => <li key={event.id}><span className={event.accepted ? "success" : "danger"}>{event.accepted ? <Check size={16} aria-hidden="true"/> : <X size={16} aria-hidden="true"/>}</span><div><strong>{event.kind.replaceAll("_", " ")}</strong><p>{event.reason}</p><time>{new Date(String(event.createdAt)).toLocaleTimeString()}</time>{event.envelope && <details><summary>Signature and evidence</summary><pre>{JSON.stringify({ envelope: event.envelope, evidence: event.evidence }, null, 2)}</pre></details>}</div></li>)}</ol> : <p className="muted">Events appear as the actual mission advances.</p>}</section>
           <section className="pane"><h2>Mission evidence</h2>{run?.report ? <><details open><summary>Structured report</summary><pre>{JSON.stringify(run.report, null, 2)}</pre></details>{run.verification && <details open><summary>Independent checks</summary><pre>{JSON.stringify(run.verification, null, 2)}</pre></details>}{run.reputation.length > 0 && <><h3>Reputation changes</h3>{run.reputation.map(event => <p key={event.agentId}>{agents.find(a => a.id === event.agentId)?.name ?? event.agentId}: {event.delta > 0 ? "+" : ""}{event.delta}</p>)}</>}</> : <p className="muted">No report has been submitted.</p>}<h3 className="history-heading">Session missions</h3>{history.length ? <div className="history-list">{history.map(item => <button key={item.id} disabled={busy || item.id === runId} onClick={() => selectRun(item.id)}><code>{item.id.slice(0, 8)}</code><span>{item.id === runId ? state : item.state}</span></button>)}</div> : <p className="muted">No past missions.</p>}</section></div>
       </>}
-      {error && <p className="workspace-error" role="alert">{error}</p>}
+      {error && session !== "guest" && <p className="workspace-error" role="alert">{error}</p>}
     </main>
   </>;
 }

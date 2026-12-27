@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 import { SiteHeader } from "@/components/site-header";
-import { CinematicPreview } from "@/components/cinematic-preview";
 import { NetworkPreview } from "@/components/network-preview";
 
 export default function Home() {
@@ -16,7 +15,7 @@ export default function Home() {
           <div className="hero-actions"><Link className="primary-button" href="/workspace">Open demo workspace <ArrowUpRight size={18} aria-hidden="true"/></Link><Link className="secondary-button" href="/preview">Inspect fixture</Link></div>
           <p className="subnote">Development preview · synthetic data only</p>
         </div>
-        <CinematicPreview fallback={<NetworkPreview/>}/>
+        <NetworkPreview/>
       </section>
       <section className="content-section" id="how-it-works">
         <h2>From a mission to evidence.</h2>
