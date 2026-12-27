@@ -1,28 +1,39 @@
-# Meshmind visual and interaction system
+# Meshmind visual and interaction system — approved direction
 
-Status: proposed direction, intentionally opinionated. Product reference: a professional mission-control workspace, not a copy of another product. Build functional desktop first and responsive mobile before delivery.
+Status: user approved the carbon-and-orange engineering console direction after rejecting the first light/teal dashboard. The generated concept images are illustrative design references, not screenshots of a working application; their sample values must never be hardcoded or presented as test results.
 
 ## Brand
-Meshmind / Intelligence works better together. Editorial, calm, technical, trustworthy. Light canvas with dark graphite navigation, thin structural lines, teal active/verified accents and red/amber only for actual warnings. No gradients, sparkles, neon, excessive pill badges, glass effects, decorative fake statistics, robot art, or unnecessary intro hero on the workspace. Use a compact original mesh-node logomark (CSS/line icon) and restrained micro-interactions.
+meshmind / Intelligence works better together. A precise industrial network engineering instrument, with the graph as its main workspace. Premium, focused and calm; original design informed by workflow canvases and observability products, not a recreation of another interface. A small original three-node mark, lowercase wordmark and compact top navigation. No generic AI dashboard sidebar/card grid, gradients, neon, glowing blobs, glass, robot avatars, decorative statistics, filler copy or unnecessary badges.
 
-## Token proposal
-Canvas #F5F6F4, surface #FFFFFF, ink #172623, muted #52645F, border #DCE3DF, brand #0F766E, verified #087F5B, warning #92400E, danger #B42318, dark nav #172623. Check WCAG contrast rather than trusting color by name; never use color alone. Text 14-16px, section heading 18-22px, page title 26-32px; Geist or a system sans plus monospace for IDs and event evidence. Use 4/8/12/16/24/32 spacing, ~8px corners, only subtle shadow on foreground overlay, no nested card walls. Tabular numbers for scores/counts. All tokens via CSS variables.
+## Visual tokens
+- Carbon canvas #101112; charcoal surface #202224; elevated inspector #181A1C; chalk text #F1EFEA; muted text #A9ADAC; structural line #373B3C.
+- Signal burnt orange #E85D32 for active routing and run controls (use a dark label on filled orange; check contrast); verified green #78C997 only on evidence actually passed; threat red #F97066 for rejected events with icons/text; never rely on color alone.
+- Space Grotesk for headings and UI, IBM Plex Mono for IDs, timestamps, fingerprint, evidence and scores; verified available fonts or local/system fallbacks. Keep body text legible, not all monospace. 4/8/12/16/24/32 spacing; square-ish 4–6px corners; subtle thin rules; no decoration-only shadows or visuals.
+- Use accessible contrast, focus rings and reduced motion; graph dots/crosshairs low contrast, only data-bearing edges and nodes prominent.
 
-## Workbench (primary judge path)
-- Left 212px navigation: brand, Workbench, Agents, Attack Lab, status/mode. On mobile compact header and menu.
-- Main upper strip: mission name, actual run state, Start Mission / Stop / Reset, live/fixture indicator. Before launch show a short task and synthetic-data note. No filler metrics.
-- Main center: compact workflow graph (planner -> selected analyst and verifier; directed data handoff; connected result), plus chronological event list. Agent nodes display actual state/score/capability and are keyboard-selectable. Show loading, success, rejected, cancelled states. Provide accessible list representation of graph.
-- Right detail panel: selected agent or event, capability/rank reason, permissions, fingerprint, verification status and evidence; finish with fit-to-screen result summary, flagged IDs and expected/actual checks. On mobile stack panels, keep stop reachable.
-- A run event is a record from persisted server state, not an animated pretend event. Use animation only on actual state transitions. Avoid auto-scroll if user inspects earlier event.
+## Network workspace (primary screen)
+- Compact horizontal application bar: wordmark; Network, Agents, Attack lab; mode/status label. History accessible from run selector or inline list; no oversized navigation or marketing hero.
+- Mission bar: actual selected task, run ID and execution mode; start / stop / reset as appropriate to state. Stop visible during an active task, disabled/hidden with meaningful reason when terminal.
+- Center canvas dominates width (~65–72% on desktop) and height. Render agents as visually distinct circular or geometric nodes, not cards. Atlas discovers candidates, delegates to selected analyst, analyst submits to independent verifier, verifier returns result. Dim nonselected candidates and label their actual discovery status; do not draw a fake relationship. Orange indicates active actual edges; completed edges become quiet; green for verified result. Node label, role and state readable. Animate only persisted real transition, reduced-motion supported.
+- Right inspector (~28–35%): selected agent or event, role, owner, permissions, key fingerprint, signature verification, selection rationale, expected/observed checks, and relevant score before/after. A single flat pane with structural separators, not nested cards. Display a meaningful empty/pending state until evidence exists.
+- Lower activity timeline: actual event records, timestamps, concise action and reason, horizontally on wide screens or compact vertical rows on mobile. Selecting events reveals associated evidence. Preserve human ability to inspect old events.
+- Result view: evidence-backed attendance summary, flagged students, counts and denominator, verification status; only show values returned by the engine. Make it easy to open result after completion. Provide keyboard-operable equivalent list for graph.
 
 ## Agent directory
-Semantic table/list, searchable capability and state filters, score sorted with stable tie-break, detail panel containing key fingerprint and ledger with cause and delta. Include independent agent candidates and synthetic owner identity. No arbitrary self-review action.
+Dense legible rows rather than tiled cards; search/filter capability and status; profile detail inspector shows owner, public key fingerprint, permissions, reputation and ledger. Actual values from server only. No action that grants unearned reputation.
 
-## Attack Lab
-Use three clearly separated scenarios with start control, one-sentence threat, explicit run state, details of actual attempted assertion, received evidence and decision, before/after attacker + target score, residual risk. If attack succeeded, report it plainly. Reset only the isolated scenario, not other sessions. Add 'Replay last evidence' from real records, not simulation theater.
+## Attack lab
+Same top navigation, compact three-case selector (impersonation, fake reviews, bad work), investigation canvas, actual event timeline, evidence inspector. Show who attempted what, the exact rejection/acceptance reason, expected vs observed data, before/after scores for identified attacker and target, and residual limitations. For bad work, make the distinction between valid signature and invalid work explicit. If attack succeeds, report honestly. Run/Reset use isolated test fixture and same policy path. Use consistent graph node grammar across both screens; generated images may vary in shapes, but final UI must not.
 
-## Definition of visual done
-- Browser inspect at 1440x900, 768x1024 and 390x844; no clipping, tiny text, overflow, buried Stop or inaccessible graph.
-- Keyboard-only navigation, visible focus, logical headings, aria labels for icon-only controls, reduced motion, meaningful status announcements, contrast checks.
-- Empty, pending, error, rate-limit, cancellation and stale state handled. No dummy buttons, duplicate headings, decorative numerals, meaningless badges.
-- Verify actual API data drives every displayed metric. Record demo at 1080p after zoom/readability check. Screenshot before/after key flows; fix visible issues before polish is considered complete.
+## Definition of done
+- Browser inspect 1440x900, 768x1024, 390x844; readable typography, responsive panels, no clipping, Stop accessible. Use graph fallback list for smaller displays.
+- Keyboard navigation, focus, contrast, reduced motion, status announcements, empty/pending/error/rate-limit/cancel states. No inert controls or decorative numbers.
+- Use brief user-oriented text; evidence labels only when useful. No fake activity, timestamps, score changes or attack results. All metrics and outcomes derive from actual run state, with fixture vs live labeled.
+- Verify UI screenshots and interactive paths. Final demo video shows actual app, not concept images.
+
+## Visual research reference principles
+- Dribbble: https://dribbble.com/shots/26567993-AI-Workflow-Builder-Dark-UI — restrained dark canvas and action highlights.
+- Behance: https://www.behance.net/gallery/248101989/Netra-Network-Monitoring-Dashboard-Design — contrast and technical visual identity.
+- Grafana: https://grafana.com/products/cloud/ — topology and contextual evidence inspection.
+- Langfuse: https://langfuse.com/integrations/other/inferable — trace timeline and real event chronology.
+No source interface or assets are to be copied. Build the original Meshmind composition described here.
