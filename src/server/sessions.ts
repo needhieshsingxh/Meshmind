@@ -8,7 +8,8 @@ import { constantTimeCode, encryptKey, newToken, tokenHash } from "@/domain/sess
 import { agentFixture } from "@/fixtures/agents";
 import type { Prisma } from "../generated/prisma/client";
 
-const SESSION_HOURS = 8;
+export const DEMO_SESSION_HOURS = 8;
+export const PRODUCT_SESSION_DAYS = 7;
 const MAX_SESSIONS_PER_HOUR = 20;
 
 export async function currentSession(request: NextRequest) {
@@ -17,8 +18,34 @@ export async function currentSession(request: NextRequest) {
   if (!hash) return null;
   return db().demoSession.findFirst({
     where: { tokenHash: hash, expiresAt: { gt: new Date() } },
-    select: { id: true, expiresAt: true, account: { select: { kind: true, authUserId: true } } },
+    select: {
+      id: true,
+      expiresAt: true,
+      account: {
+        select: {
+          kind: true,
+          authUserId: true,
+          handle: true,
+          fullName: true,
+          email: true,
+          avatarData: true,
+          profileCompletedAt: true,
+          createdAt: true,
+        },
+      },
+    },
   });
+}
+
+export async function extendProductSession(sessionId: string, currentExpiresAt: Date) {
+  const fiveDaysMs = 5 * 24 * 3600000;
+  if (currentExpiresAt.getTime() - Date.now() > fiveDaysMs) return currentExpiresAt;
+  const nextExpires = new Date(Date.now() + PRODUCT_SESSION_DAYS * 24 * 3600000);
+  await db().demoSession.updateMany({
+    where: { id: sessionId, expiresAt: { gt: new Date() } },
+    data: { expiresAt: nextExpires },
+  });
+  return nextExpires;
 }
 
 export async function requireSession(request: NextRequest) {
@@ -34,7 +61,7 @@ export async function lockActiveSession(tx: Prisma.TransactionClient, sessionId:
   if (rows.length !== 1) throw new ApiError(401, "session_expired");
 }
 
-type AccountMapping = { authUserId: string; handle: string; kind?: "demo" | "product" };
+type AccountMapping = { authUserId: string; handle: string; kind?: "demo" | "product"; fullName?: string | null; email?: string | null };
 
 export async function createGuest(accessCode: string, account?: AccountMapping) {
   const config = requireBackendConfig();
@@ -45,8 +72,14 @@ export async function createGuest(accessCode: string, account?: AccountMapping) 
 }
 
 // Only called after a successful verified provider password grant.
-export function createProductWorkspace(authUserId: string) {
-  return createScopedSession({ authUserId, handle: "p-" + authUserId.replaceAll("-", "").slice(0, 22), kind: "product" });
+export function createProductWorkspace(authUserId: string, profile?: { fullName?: string | null; email?: string | null }) {
+  return createScopedSession({
+    authUserId,
+    handle: "p-" + authUserId.replaceAll("-", "").slice(0, 22),
+    kind: "product",
+    fullName: profile?.fullName ?? null,
+    email: profile?.email ?? null,
+  });
 }
 
 export async function resetDemo(sessionId: string) {
@@ -63,7 +96,8 @@ async function createScopedSession(account?: AccountMapping) {
   const { token, hash } = newToken();
   const now = new Date();
   const windowAt = new Date(Math.floor(now.getTime() / 3600000) * 3600000);
-  const expiresAt = new Date(now.getTime() + SESSION_HOURS * 3600000);
+  const ttlMs = account?.kind === "product" ? PRODUCT_SESSION_DAYS * 24 * 3600000 : DEMO_SESSION_HOURS * 3600000;
+  const expiresAt = new Date(now.getTime() + ttlMs);
   await db().$transaction(async tx => {
     const quota = await tx.$queryRaw<{ counter: number }[]>`
       INSERT INTO "meshmind"."QuotaWindow" ("scope", "windowAt", "counter")
@@ -96,7 +130,19 @@ async function createScopedSession(account?: AccountMapping) {
       };
     });
     await tx.agent.createMany({ data: agents });
-    if (account) await tx.demoAccount.create({ data: { ...account, sessionId: id } });
+    if (account) {
+      await tx.demoAccount.create({
+        data: {
+          authUserId: account.authUserId,
+          handle: account.handle,
+          kind: account.kind ?? "demo",
+          fullName: account.fullName ?? null,
+          email: account.email ?? null,
+          profileCompletedAt: account.fullName ? new Date() : null,
+          sessionId: id,
+        },
+      });
+    }
   });
   return { token, expiresAt };
 }
@@ -112,7 +158,6 @@ export async function deleteAccountWorkspace(sessionId: string) {
     if (!account || account.kind !== "product") {
       throw new ApiError(403, "customer_account_required");
     }
-    // Cascade deletes agents, runs, events, nonces, reputation, reviews, connections, keys, saved missions, QA entries.
     await tx.demoSession.delete({ where: { id: sessionId } });
   });
 }

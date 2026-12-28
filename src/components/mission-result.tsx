@@ -4,11 +4,13 @@ import { useEffect, useState, type FormEvent } from "react";
 import { AlertTriangle, ArrowUpRight, Check, Download, ShieldCheck, Square, Volume2, X } from "lucide-react";
 import { artifactToCsv, artifactToMarkdown, type MissionArtifact, type MissionVerification } from "@/domain/mission-engine";
 import { usePreferences } from "./preferences";
+import { ResultCharts } from "./result-charts";
+import { VoiceWidget } from "./voice-widget";
 import type { getRun } from "@/server/runs";
 
 type Run = Awaited<ReturnType<typeof getRun>>;
 
-export function MissionResult({ run, onQaAdded }: { run: Run; onQaAdded?: (updated: Run) => void }) {
+export function MissionResult({ run, onQaAdded, voiceEnabled = false }: { run: Run; onQaAdded?: (updated: Run) => void; voiceEnabled?: boolean }) {
   const { t, lang } = usePreferences();
   const artifact = run.artifact as unknown as MissionArtifact | null;
   const verification = run.verification as unknown as MissionVerification | null;
@@ -188,6 +190,8 @@ export function MissionResult({ run, onQaAdded }: { run: Run; onQaAdded?: (updat
         </dl>
       )}
 
+      <ResultCharts artifact={artifact} />
+
       {artifact.highlights.length > 0 && (
         <div className="result-block">
           <h3>{t("Verified deterministic findings", "सत्यापित निश्चयात्मक निष्कर्ष")}</h3>
@@ -287,7 +291,7 @@ export function MissionResult({ run, onQaAdded }: { run: Run; onQaAdded?: (updat
           <section>
             <h3>{t("Ask your result", "परिणाम से सवाल पूछें")}</h3>
             <p className="muted">Answers are grounded strictly in this verified mission artifact and persisted to run history.</p>
-            <form onSubmit={askQuestion}>
+            <form onSubmit={askQuestion} style={{ alignItems: "center" }}>
               <input
                 aria-label="Follow-up question"
                 value={question}
@@ -295,6 +299,14 @@ export function MissionResult({ run, onQaAdded }: { run: Run; onQaAdded?: (updat
                 placeholder="Ask about summary, totals, quality, comparisons, or actions…"
                 maxLength={300}
                 required
+              />
+              <VoiceWidget
+                voiceEnabled={voiceEnabled}
+                mode="translate"
+                compact
+                disabled={qaBusy}
+                onTranscript={txt => setQuestion(txt.slice(0, 300))}
+                onError={msg => setQaError(msg)}
               />
               <button type="submit" className="compact-button" disabled={qaBusy}>
                 {qaBusy ? "…" : t("Ask", "पूछें")} <ArrowUpRight size={14} />

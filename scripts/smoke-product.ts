@@ -10,11 +10,23 @@ async function call(path:string,method="GET",body?:object,cookie="",expected?:nu
 }
 const rows=[{id:"S-001",attended:4,eligible:10},{id:"S-002",attended:8,eligible:10}];
 async function main(){
-  const signup=await call("/api/session/product","POST",{action:"signup",email,password:pass},"",202);assert.equal(signup.data.pending,true);assert.equal(signup.cookie,"");
-  const rejected=await call("/api/session/product","POST",{action:"signup",email:"blocked@example.com",password:pass},"",400);assert.equal(rejected.data.error,"account_email_delivery_restricted");assert.equal(JSON.stringify(rejected.data).includes("private mock diagnostic"),false);
+  const signup=await call("/api/session/product","POST",{action:"signup",fullName:"Test Operator",email,password:pass},"",202);assert.equal(signup.data.pending,true);assert.equal(signup.cookie,"");
+  const rejected=await call("/api/session/product","POST",{action:"signup",fullName:"Blocked User",email:"blocked@example.com",password:pass},"",400);assert.equal(rejected.data.error,"account_email_delivery_restricted");assert.equal(JSON.stringify(rejected.data).includes("private mock diagnostic"),false);
   await call("/api/session/product","POST",{action:"login",email:"unverified@example.com",password:pass},"",400);
   const login=await call("/api/session/product","POST",{action:"login",email,password:pass},"",200);const cookie=login.cookie;assert.ok(cookie);
   const session=await call("/api/session","GET",undefined,cookie,200);assert.equal(session.data.kind,"product");
+  // Profile edit + avatar upload/remove + honest account delete gate
+  const pPatch=await call("/api/profile","PATCH",{fullName:"Ada Operator"},cookie,200);
+  assert.equal(pPatch.data.profile.fullName,"Ada Operator");
+  const pngBytes=new Uint8Array([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0]);
+  const avForm=new FormData();avForm.append("file",new File([pngBytes],"avatar.png",{type:"image/png"}));
+  const avRes=await fetch(origin+"/api/profile/avatar",{method:"POST",headers:{Origin:origin,Cookie:cookie},body:avForm});
+  assert.equal(avRes.status,200);assert.match((await avRes.json()).profile.avatarData,/^data:image\/png;base64,/);
+  await call("/api/profile/avatar","DELETE",undefined,cookie,200);
+  await call("/api/account/delete","POST",{confirm:"DELETE"},cookie,503);
+  // Stale cookie is automatically cleared on GET /api/session
+  const staleRes=await fetch(origin+"/api/session",{headers:{Cookie:"meshmind_session=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}});
+  assert.equal(staleRes.status,200);assert.match(staleRes.headers.get("set-cookie")??"",/Max-Age=0/i);
   await call("/api/runs","POST",{},cookie,400);
   await call("/api/runs","POST",{scenario:"bad-work"},cookie,403);
   const response=await call("/api/runs","POST",{sourceRows:rows,threshold:75,depth:"thorough"},cookie,201);

@@ -10,7 +10,10 @@ type Connection = {
   description: string;
   kind: "api" | "mcp";
   url: string;
+  authType: "none" | "bearer" | "api_key" | "basic" | "custom_headers";
+  authHeaderName: string | null;
   hasToken: boolean;
+  hasHeaders: boolean;
   permissions: string[];
   enabled: boolean;
   authorizedForMissions: boolean;
@@ -24,6 +27,7 @@ type Connection = {
     resources?: { uri: string; name: string; description: string }[];
     prompts?: { name: string; description: string }[];
     httpStatus?: number;
+    previewSample?: string;
   } | null;
 };
 
@@ -41,6 +45,8 @@ type OAuthInfo = {
   provider: string;
   configured: boolean;
   available: boolean;
+  credentialsPresent?: boolean;
+  routesImplemented?: boolean;
   scopes: string[];
   setupNote: string;
 };
@@ -54,13 +60,19 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editDesc, setEditDesc] = useState("");
 
   // Create form state
   const [kind, setKind] = useState<"api" | "mcp">("mcp");
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [url, setUrl] = useState("");
+  const [authType, setAuthType] = useState<Connection["authType"]>("bearer");
+  const [authHeaderName, setAuthHeaderName] = useState("X-API-Key");
   const [token, setToken] = useState("");
+  const [customHeadersText, setCustomHeadersText] = useState("");
   const [authorize, setAuthorize] = useState(true);
   const [perms, setPerms] = useState<string[]>(["read", "list_tools", "read_resources", "call_readonly_tools"]);
 
@@ -111,6 +123,14 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
     setError("");
     setNotice("");
     try {
+      let customHeaders: Record<string, string> | undefined;
+      if (customHeadersText.trim()) {
+        const parsed = JSON.parse(customHeadersText);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          throw new Error("Custom headers must be a JSON object like {\"X-Org\":\"acme\"}.");
+        }
+        customHeaders = parsed as Record<string, string>;
+      }
       const selectedPerms = kind === "api" ? ["read"] : perms.length ? perms : ["list_tools"];
       const res = await fetch("/api/connections", {
         method: "POST",
@@ -120,7 +140,10 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
           description,
           kind,
           url,
-          ...(token.trim() ? { token: token.trim() } : {}),
+          authType,
+          ...(authType === "api_key" && authHeaderName.trim() ? { authHeaderName: authHeaderName.trim() } : {}),
+          ...(authType !== "none" && token.trim() ? { token: token.trim() } : {}),
+          ...(customHeaders ? { customHeaders } : {}),
           permissions: selectedPerms,
           authorizedForMissions: authorize,
           consent: true,
@@ -134,6 +157,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
       setDescription("");
       setUrl("");
       setToken("");
+      setCustomHeadersText("");
       setNotice("Connection saved securely with encrypted server-side credentials.");
       await load();
     } catch (err) {
@@ -154,6 +178,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
         body: JSON.stringify(patch),
       });
       if (!res.ok) throw new Error("Could not update connection.");
+      setEditingId(null);
       setNotice(message);
       await load();
     } catch (err) {
@@ -187,7 +212,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
   }
 
   async function removeConn(conn: Connection) {
-    if (!window.confirm(`Delete connection "${conn.name}" and its encrypted token?`)) return;
+    if (!window.confirm(`Delete connection "${conn.name}" and all encrypted credentials?`)) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -207,11 +232,11 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
     <section className="customer-panel">
       <div className="section-heading">
         <div>
-          <h2>{t("Connection Manager", "कनेक्शन प्रबंधक")}</h2>
+          <h2>{t("Integrations & Connection Manager", "एकीकरण और कनेक्शन प्रबंधक")}</h2>
           <p className="muted">
             {t(
-              "Register public HTTPS REST APIs and remote MCP servers using the official MCP TypeScript SDK over pinned DNS transport.",
-              "आधिकारिक MCP SDK और सुरक्षित पिन DNS के साथ पब्लिक HTTPS REST API और रिमोट MCP सर्वर जोड़ें।",
+              "Manage HTTPS REST APIs with configurable auth/headers and remote MCP servers using the official MCP SDK over pinned DNS.",
+              "सुरक्षित ऑथ/हेडर के साथ HTTPS REST API और आधिकारिक MCP SDK रिमोट सर्वर प्रबंधित करें।",
             )}
           </p>
         </div>
@@ -222,7 +247,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
 
       <div className="connections-layout">
         <form className="panel-card connector-form" onSubmit={handleCreate}>
-          <h3>{t("Add new connection", "नया कनेक्शन जोड़ें")}</h3>
+          <h3>{t("Add connection", "नया कनेक्शन जोड़ें")}</h3>
           <div className="entry-tabs">
             <button type="button" className={kind === "mcp" ? "active-entry" : ""} onClick={() => setKind("mcp")}>
               <Cable size={15} /> Remote MCP
@@ -237,8 +262,32 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
           <input id="conn-desc" maxLength={240} value={description} onChange={e => setDescription(e.target.value)} placeholder="Read-only documentation and release metrics" />
           <label htmlFor="conn-url">Public HTTPS endpoint</label>
           <input id="conn-url" type="url" required value={url} onChange={e => setUrl(e.target.value)} placeholder={kind === "mcp" ? "https://mcp.example.com/mcp" : "https://api.example.com/data"} />
-          <label htmlFor="conn-token">Optional bearer token (encrypted at rest)</label>
-          <input id="conn-token" type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)} placeholder="Never returned to browser or sent to an LLM" />
+
+          <label htmlFor="conn-auth-type">Authentication type</label>
+          <select id="conn-auth-type" value={authType} onChange={e => setAuthType(e.target.value as Connection["authType"])}>
+            <option value="none">No authentication</option>
+            <option value="bearer">Bearer token</option>
+            <option value="api_key">API key header</option>
+            <option value="basic">Basic auth (user:pass)</option>
+            <option value="custom_headers">Custom headers only</option>
+          </select>
+
+          {authType === "api_key" && (
+            <>
+              <label htmlFor="conn-hdr-name">API key header name</label>
+              <input id="conn-hdr-name" value={authHeaderName} onChange={e => setAuthHeaderName(e.target.value)} placeholder="X-API-Key" maxLength={64} />
+            </>
+          )}
+
+          {authType !== "none" && authType !== "custom_headers" && (
+            <>
+              <label htmlFor="conn-token">Credential (encrypted at rest)</label>
+              <input id="conn-token" type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)} placeholder={authType === "basic" ? "username:password" : "Never returned to browser or LLM"} />
+            </>
+          )}
+
+          <label htmlFor="conn-custom-hdrs">Optional custom headers (JSON, encrypted)</label>
+          <textarea id="conn-custom-hdrs" rows={2} value={customHeadersText} onChange={e => setCustomHeadersText(e.target.value)} placeholder='{"X-Workspace-Tag":"research"}' />
 
           {kind === "mcp" && (
             <fieldset className="perm-fieldset">
@@ -246,7 +295,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
               {[
                 ["list_tools", "Discover tools"],
                 ["read_resources", "Read resources"],
-                ["call_readonly_tools", "Call declared read-only tools"],
+                ["call_readonly_tools", "Call explicitly authorized read-only tools"],
               ].map(([key, label]) => (
                 <label key={key} className="inline-check">
                   <input type="checkbox" checked={perms.includes(key)} onChange={() => togglePerm(key)} />
@@ -261,7 +310,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
             <span>Authorize this source for explicit selection in missions</span>
           </label>
           <p className="muted source-note">
-            <Lock size={13} aria-hidden="true" /> Public HTTPS only · IPv4 DNS pinned · no redirects · no stdio/shell · permissions re-checked on every tool call.
+            <Lock size={13} aria-hidden="true" /> Public HTTPS only · IPv4 DNS pinned · no redirects · no stdio/shell · permissions checked on every call.
           </p>
           <button className="primary-button" disabled={busy} type="submit">
             {busy ? "Saving…" : "Save connection"}
@@ -281,104 +330,136 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
             <div className="connection-list">
               {connections.map(conn => (
                 <article key={conn.id} className="panel-card connection-item">
-                  <div className="connection-item-head">
-                    <div>
-                      <span className="pill-label">{conn.kind.toUpperCase()}</span>
-                      <strong>{conn.name}</strong>
-                      <small className="muted">{conn.url}</small>
+                  {editingId === conn.id ? (
+                    <div className="connector-form" style={{ margin: 0 }}>
+                      <input value={editName} onChange={e => setEditName(e.target.value)} aria-label="Edit connection name" />
+                      <input value={editDesc} onChange={e => setEditDesc(e.target.value)} aria-label="Edit connection description" placeholder="Description" />
+                      <div className="button-row">
+                        <button type="button" className="primary-button" disabled={busy} onClick={() => void patchConnection(conn.id, { name: editName, description: editDesc }, "Connection updated.")}>Save</button>
+                        <button type="button" className="secondary-button" onClick={() => setEditingId(null)}>Cancel</button>
+                      </div>
                     </div>
-                    <span className={conn.enabled ? "success" : "muted"}>
-                      {conn.enabled ? "Enabled" : "Disabled"}
-                    </span>
-                  </div>
-                  {conn.description && <p className="muted">{conn.description}</p>}
-                  <div className="connection-meta">
-                    <span>{conn.hasToken ? <><KeyRound size={12} /> Token encrypted</> : "No auth token"}</span>
-                    <span>{conn.authorizedForMissions ? "Mission access: Authorized" : "Mission access: Off"}</span>
-                    <span>Last test: {conn.lastStatus ?? "Not tested"}</span>
-                  </div>
+                  ) : (
+                    <>
+                      <div className="connection-item-head">
+                        <div>
+                          <span className="pill-label">{conn.kind.toUpperCase()} · {conn.authType}</span>
+                          <strong>{conn.name}</strong>
+                          <small className="muted">{conn.url}</small>
+                        </div>
+                        <span className={conn.enabled ? "success" : "muted"}>
+                          {conn.enabled ? "Enabled" : "Disabled"}
+                        </span>
+                      </div>
+                      {conn.description && <p className="muted">{conn.description}</p>}
+                      <div className="connection-meta">
+                        <span>{conn.hasToken ? <><KeyRound size={12} /> Credential encrypted</> : "No credential"}</span>
+                        {conn.hasHeaders && <span>Custom headers encrypted</span>}
+                        <span>{conn.authorizedForMissions ? "Mission access: Authorized" : "Mission access: Off"}</span>
+                        <span>Last test: {conn.lastStatus ?? "Not tested"}</span>
+                      </div>
 
-                  {conn.metadata?.tools && conn.metadata.tools.length > 0 && (
-                    <details>
-                      <summary>Discovered tools ({conn.metadata.tools.length}) — explicit authorization required</summary>
-                      <ul className="result-checks">
-                        {conn.metadata.tools.map(tool => {
-                          const currentAllowed = conn.metadata?.allowedTools ?? [];
-                          const isAllowed = currentAllowed.includes(tool.name);
-                          return (
-                            <li key={tool.name}>
-                              <label className="inline-check">
-                                <input
-                                  type="checkbox"
-                                  disabled={busy || !tool.readOnlyDeclared}
-                                  checked={isAllowed}
-                                  onChange={() => {
-                                    const next = isAllowed
-                                      ? currentAllowed.filter(n => n !== tool.name)
-                                      : [...currentAllowed, tool.name];
-                                    void patchConnection(conn.id, { allowedTools: next }, `Updated explicit tool allowlist (${next.length} allowed).`);
-                                  }}
-                                />
-                                <code>{tool.name}</code>
-                              </label>
-                              <span className="muted">
-                                {tool.readOnlyDeclared
-                                  ? (isAllowed ? "explicitly authorized" : "not authorized (unchecked)")
-                                  : "blocked (non-readonly)"}
-                                {tool.description ? ` — ${tool.description}` : ""}
-                              </span>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </details>
+                      {conn.metadata?.previewSample && (
+                        <details>
+                          <summary>Returned data preview</summary>
+                          <pre>{conn.metadata.previewSample}</pre>
+                        </details>
+                      )}
+
+                      {conn.metadata?.tools && conn.metadata.tools.length > 0 && (
+                        <details>
+                          <summary>Discovered MCP tools ({conn.metadata.tools.length}) — explicit authorization required</summary>
+                          <ul className="result-checks">
+                            {conn.metadata.tools.map(tool => {
+                              const currentAllowed = conn.metadata?.allowedTools ?? [];
+                              const isAllowed = currentAllowed.includes(tool.name);
+                              return (
+                                <li key={tool.name}>
+                                  <label className="inline-check">
+                                    <input
+                                      type="checkbox"
+                                      disabled={busy || !tool.readOnlyDeclared}
+                                      checked={isAllowed}
+                                      onChange={() => {
+                                        const next = isAllowed ? currentAllowed.filter(n => n !== tool.name) : [...currentAllowed, tool.name];
+                                        void patchConnection(conn.id, { allowedTools: next }, `Updated explicit tool allowlist (${next.length} allowed).`);
+                                      }}
+                                    />
+                                    <code>{tool.name}</code>
+                                  </label>
+                                  <span className="muted">
+                                    {tool.readOnlyDeclared ? (isAllowed ? "authorized" : "not authorized") : "blocked (non-readonly)"}
+                                    {tool.hasRequiredArgs ? " · requires args (AJV validated)" : ""}
+                                    {tool.description ? ` — ${tool.description}` : ""}
+                                  </span>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </details>
+                      )}
+
+                      {conn.metadata?.resources && conn.metadata.resources.length > 0 && (
+                        <details>
+                          <summary>Discovered resources ({conn.metadata.resources.length})</summary>
+                          <ul className="result-checks">
+                            {conn.metadata.resources.map(r => (
+                              <li key={r.uri}><code>{r.name}</code> <span className="muted">{r.uri}</span></li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+
+                      {conn.metadata?.prompts && conn.metadata.prompts.length > 0 && (
+                        <details>
+                          <summary>Discovered prompts ({conn.metadata.prompts.length})</summary>
+                          <ul className="result-checks">
+                            {conn.metadata.prompts.map(p => (
+                              <li key={p.name}><code>{p.name}</code> <span className="muted">{p.description}</span></li>
+                            ))}
+                          </ul>
+                        </details>
+                      )}
+
+                      <div className="button-row">
+                        <button type="button" className="compact-button" disabled={busy || !conn.enabled} onClick={() => void testConn(conn)}>
+                          <Play size={13} /> Test
+                        </button>
+                        <button type="button" className="compact-button" disabled={busy} onClick={() => { setEditingId(conn.id); setEditName(conn.name); setEditDesc(conn.description); }}>
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="compact-button"
+                          disabled={busy}
+                          onClick={() => void patchConnection(conn.id, { authorizedForMissions: !conn.authorizedForMissions }, conn.authorizedForMissions ? "Mission access revoked." : "Authorized for missions.")}
+                        >
+                          {conn.authorizedForMissions ? "Revoke mission access" : "Authorize for missions"}
+                        </button>
+                        <button
+                          type="button"
+                          className="compact-button"
+                          disabled={busy}
+                          onClick={() => void patchConnection(conn.id, { enabled: !conn.enabled }, conn.enabled ? "Connection disabled." : "Connection enabled.")}
+                        >
+                          <Power size={13} /> {conn.enabled ? "Disable" : "Enable"}
+                        </button>
+                        {(conn.hasToken || conn.hasHeaders) && (
+                          <button
+                            type="button"
+                            className="compact-button"
+                            disabled={busy}
+                            onClick={() => void patchConnection(conn.id, { token: null, customHeaders: null }, "Encrypted credentials revoked.")}
+                          >
+                            Revoke credentials
+                          </button>
+                        )}
+                        <button type="button" className="compact-button danger" disabled={busy} onClick={() => void removeConn(conn)}>
+                          <Trash2 size={13} /> Delete
+                        </button>
+                      </div>
+                    </>
                   )}
-
-                  {conn.metadata?.resources && conn.metadata.resources.length > 0 && (
-                    <details>
-                      <summary>Discovered resources ({conn.metadata.resources.length})</summary>
-                      <ul className="result-checks">
-                        {conn.metadata.resources.map(r => (
-                          <li key={r.uri}><code>{r.name}</code> <span className="muted">{r.uri}</span></li>
-                        ))}
-                      </ul>
-                    </details>
-                  )}
-
-                  <div className="button-row">
-                    <button type="button" className="compact-button" disabled={busy || !conn.enabled} onClick={() => void testConn(conn)}>
-                      <Play size={13} /> Test
-                    </button>
-                    <button
-                      type="button"
-                      className="compact-button"
-                      disabled={busy}
-                      onClick={() => void patchConnection(conn.id, { authorizedForMissions: !conn.authorizedForMissions }, conn.authorizedForMissions ? "Mission access revoked." : "Authorized for missions.")}
-                    >
-                      {conn.authorizedForMissions ? "Revoke mission access" : "Authorize for missions"}
-                    </button>
-                    <button
-                      type="button"
-                      className="compact-button"
-                      disabled={busy}
-                      onClick={() => void patchConnection(conn.id, { enabled: !conn.enabled }, conn.enabled ? "Connection disabled." : "Connection enabled.")}
-                    >
-                      <Power size={13} /> {conn.enabled ? "Disable" : "Enable"}
-                    </button>
-                    {conn.hasToken && (
-                      <button
-                        type="button"
-                        className="compact-button"
-                        disabled={busy}
-                        onClick={() => void patchConnection(conn.id, { token: null }, "Encrypted token revoked.")}
-                      >
-                        Clear token
-                      </button>
-                    )}
-                    <button type="button" className="compact-button danger" disabled={busy} onClick={() => void removeConn(conn)}>
-                      <Trash2 size={13} /> Delete
-                    </button>
-                  </div>
                 </article>
               ))}
             </div>
@@ -387,13 +468,13 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
           {oauth.map(provider => (
             <article key={provider.provider} className="panel-card oauth-card">
               <div className="connection-item-head">
-                <strong>Google Drive (Read-only OAuth)</strong>
+                <strong>Google Drive (Read-only PKCE OAuth)</strong>
                 <span className={provider.available ? "success" : "muted"}>
                   {provider.available ? "Available" : "Unavailable"}
                 </span>
               </div>
               <p className="muted">{provider.setupNote}</p>
-              <small className="muted">Requested scope: <code>{provider.scopes.join(", ")}</code></small>
+              <small className="muted">Scope: <code>{provider.scopes.join(", ")}</code></small>
             </article>
           ))}
         </div>

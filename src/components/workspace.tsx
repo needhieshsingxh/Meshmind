@@ -37,6 +37,7 @@ import { AgentNetworkPanel } from "./agent-network-panel";
 import { ConnectionsManager } from "./connections-manager";
 import { SettingsPanel } from "./settings-panel";
 import { SavedMissionsPanel } from "./saved-missions-panel";
+import { ProfileAvatarBadge, ProfileCompletionBanner, ProfilePanel, type UserProfileDto } from "./profile-panel";
 import { type AttendanceRow } from "@/domain/attendance";
 import { buildDecisionPacket, previewMissionReadiness } from "@/domain/operator-tools";
 import { scenarioLabels, scenarioDescriptions, type Scenario } from "@/domain/mission";
@@ -109,14 +110,16 @@ async function request<T>(path: string, options?: { method?: "GET" | "POST" | "P
 
 function friendly(error: unknown) { return error instanceof Error ? error.message : "Unexpected error"; }
 
-type TabKey = "mission" | "directory" | "data" | "integrations" | "decisions" | "history" | "saved" | "lab" | "privacy" | "settings";
+type TabKey = "mission" | "directory" | "data" | "integrations" | "decisions" | "history" | "saved" | "lab" | "privacy" | "settings" | "profile";
 
 export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
   const { t } = usePreferences();
   const [tab, setTab] = useState<TabKey>("mission");
-  const [session, setSession] = useState<"loading" | "guest" | "active">("loading");
+  const [session, setSession] = useState<"loading" | "guest" | "active" | "retry">("loading");
   const [accessCode, setAccessCode] = useState("");
-  const [entry, setEntry] = useState<"signup" | "login">("login");
+  const [entry, setEntry] = useState<"signup" | "login" | "recover">("login");
+  const [fullName, setFullName] = useState("");
+  const [profile, setProfile] = useState<UserProfileDto | null>(null);
   const [accountEnabled, setAccountEnabled] = useState(false);
   const [email, setEmail] = useState("");
   const [sessionKind, setSessionKind] = useState<"demo" | "product" | null>(null);
@@ -189,18 +192,38 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
 
   useEffect(() => {
     const controller = new AbortController();
-    request<{ authenticated: boolean; productEnabled: boolean; kind: "demo" | "product" | null; publicDemo: boolean; voiceEnabled: boolean }>("/api/session", { signal: controller.signal })
+    request<{ authenticated: boolean; productEnabled: boolean; kind: "demo" | "product" | null; publicDemo: boolean; voiceEnabled: boolean; profile: UserProfileDto | null }>("/api/session", { signal: controller.signal })
       .then(result => {
         setAccountEnabled(result.productEnabled);
         setPublicDemo(result.publicDemo);
         setVoiceEnabled(result.voiceEnabled);
         setSessionKind(result.kind);
-        if (new URLSearchParams(window.location.search).get("entry") === "signup") setEntry("signup");
-        return result.authenticated && result.kind === (demoMode ? "demo" : "product")
-          ? hydrateWorkspace(controller.signal)
-          : setSession("guest");
+        setProfile(result.profile ?? null);
+        const params = new URLSearchParams(window.location.search);
+        if (params.get("entry") === "signup") setEntry("signup");
+        if (params.get("tab") === "integrations") setTab("integrations");
+        if (result.authenticated && result.kind === (demoMode ? "demo" : "product")) {
+          return hydrateWorkspace(controller.signal).catch(err => {
+            if (controller.signal.aborted) return;
+            // On transient DB/503 failure, NEVER trap an authenticated user on the login form!
+            if (err instanceof RequestError && err.status === 401) {
+              setSessionKind(null);
+              setProfile(null);
+              setSession("guest");
+            } else {
+              setError(friendly(err));
+              setSession("retry");
+            }
+          });
+        }
+        setSession("guest");
       })
-      .catch(err => { if (!controller.signal.aborted) { setSession("guest"); setFailure(err); } });
+      .catch(err => {
+        if (!controller.signal.aborted) {
+          setError(friendly(err));
+          setSession("retry");
+        }
+      });
     return () => controller.abort();
   }, [hydrateWorkspace, setFailure, demoMode]);
 
@@ -261,10 +284,21 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
     setPasswordVisible(false);
     try {
       if (demoMode) {
-        await request("/api/session", { method: "POST", body: { accessCode } });
+        await request("/api/session", { method: "POST", body: { accessCode, switchSession: sessionKind === "product" } });
         setSessionKind("demo");
+        setProfile(null);
+      } else if (entry === "recover") {
+        await request("/api/session/product", { method: "POST", body: { action: "recover", email } });
+        setNotice("If an account exists for that email, a password recovery link has been sent.");
+        setEntry("login");
+        return;
       } else {
-        const result = await request<{ pending?: boolean }>("/api/session/product", { method: "POST", body: { action: entry, email, password } });
+        const result = await request<{ pending?: boolean }>("/api/session/product", {
+          method: "POST",
+          body: entry === "signup"
+            ? { action: "signup", fullName: fullName.trim(), email, password }
+            : { action: "login", email, password, switchSession: true },
+        });
         if (result.pending) {
           setNotice("Check your email for a confirmation link. After confirming, sign in here.");
           setPassword("");
@@ -272,9 +306,12 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
           return;
         }
         setSessionKind("product");
+        const s = await request<{ profile: UserProfileDto | null }>("/api/session");
+        setProfile(s.profile ?? null);
       }
       setPassword("");
       setAccessCode("");
+      setFullName("");
       await hydrateWorkspace();
     } catch (err) {
       setPassword("");
@@ -403,6 +440,7 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
       await request("/api/session/logout", { method: "POST", body: {} });
       setSession("guest");
       setSessionKind(null);
+      setProfile(null);
       setRun(null);
       setAgents([]);
       setHistory([]);
@@ -528,6 +566,12 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
           <PreferenceControls />
           {session === "active" && (
             <>
+              {!demoMode && profile && (
+                <button type="button" className="profile-chip-btn" onClick={() => setTab("profile")} aria-label="Open profile">
+                  <ProfileAvatarBadge profile={profile} size={28} />
+                  <span>{profile.fullName?.split(" ")[0] || "Profile"}</span>
+                </button>
+              )}
               {demoMode && <button onClick={resetJudge} disabled={busy || hasActive}>Reset demo</button>}
               <button onClick={logout} disabled={busy}>{demoMode ? t("End demo", "डेमो समाप्त करें") : t("Sign out", "साइन आउट")}</button>
             </>
@@ -538,80 +582,109 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
       <main className={"workspace-page " + (session === "active" ? "workspace-shell" : "")}>
         {session === "loading" ? (
           <p aria-live="polite" className="muted">Checking workspace…</p>
+        ) : session === "retry" ? (
+          <section className="guest-panel account-panel">
+            <h1>Reconnecting to your workspace…</h1>
+            <p className="intro">Your session may still be active, but the server could not load your workspace data right now.</p>
+            {error && <p className="workspace-error" role="alert">{error}</p>}
+            <div className="hero-actions" style={{ marginTop: 18 }}>
+              <button type="button" className="primary-button" onClick={() => window.location.reload()}>Retry loading</button>
+              <button type="button" className="secondary-button" disabled={busy} onClick={logout}>Sign out</button>
+            </div>
+          </section>
         ) : session === "guest" ? (
           <section className={"guest-panel " + (!demoMode ? "account-panel" : "")}>
             <p className="eyebrow">{demoMode ? "Isolated judge demo" : "Your collaborative AI workspace"}</p>
-            <h1>{demoMode ? "Explore Meshmind." : entry === "signup" ? "Create your account." : "Welcome back."}</h1>
+            <h1>{demoMode ? "Explore Meshmind." : entry === "signup" ? "Create your account." : entry === "recover" ? "Reset your password." : "Welcome back."}</h1>
             <p className="intro">
               {demoMode
                 ? "Launch an isolated synthetic session with three collaborating agents, verified outputs, and reproducible Attack Lab scenarios."
                 : entry === "signup"
                   ? "Build a private team of verifiable AI agents for data analysis, research, document comparison, and connected workflows."
-                  : "Sign in to access your mission history, custom agents, and authorized connections."}
+                  : entry === "recover"
+                    ? "Enter your account email and we will send a password recovery link."
+                    : "Sign in to access your mission history, custom agents, and authorized connections."}
             </p>
-            {sessionKind && sessionKind !== (demoMode ? "demo" : "product") ? (
-              <>
-                <p className="muted">You are currently signed into the {sessionKind === "demo" ? "judge demo" : "customer workspace"}. Sign out before switching.</p>
-                <div className="hero-actions">
-                  <button className="primary-button" disabled={busy} onClick={logout}>Sign out and continue</button>
-                  <Link className="secondary-button" href={demoMode ? "/workspace" : "/demo"}>Return to current workspace</Link>
-                </div>
-              </>
-            ) : (
-              <>
-                {!demoMode && (
-                  <div className="entry-tabs">
-                    {(["signup", "login"] as const).map(item => (
-                      <button
-                        key={item}
-                        type="button"
-                        aria-pressed={entry === item}
-                        className={entry === item ? "active-entry" : ""}
-                        onClick={() => { setEntry(item); setPassword(""); setPasswordVisible(false); setError(""); setNotice(""); }}
-                      >
-                        {item === "signup" ? "Create account" : "Sign in"}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {!demoMode && !accountEnabled && (
-                  <p className="muted">Email signup requires Supabase Auth URL and publishable key configuration.</p>
-                )}
-                <form onSubmit={openWorkspace}>
-                  {!demoMode && (
-                    <>
-                      <label htmlFor="email">Email address</label>
-                      <input id="email" required type="email" maxLength={254} autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" />
-                      <label htmlFor="account-password">Password</label>
-                      <div className="password-field">
-                        <input
-                          id="account-password"
-                          required
-                          type={passwordVisible ? "text" : "password"}
-                          minLength={12}
-                          maxLength={128}
-                          autoComplete={entry === "signup" ? "new-password" : "current-password"}
-                          value={password}
-                          onChange={e => setPassword(e.target.value)}
-                          placeholder="At least 12 characters"
-                        />
-                        <button className="icon-button" type="button" aria-label={passwordVisible ? "Hide password" : "Show password"} onClick={() => setPasswordVisible(v => !v)}>
-                          {passwordVisible ? <EyeOff size={18} /> : <Eye size={18} />}
-                        </button>
-                      </div>
-                    </>
-                  )}
-                  {demoMode && !publicDemo && (
-                    <>
-                      <label htmlFor="access-code">Judge access code</label>
-                      <input id="access-code" type="password" autoComplete="off" required maxLength={256} value={accessCode} onChange={e => setAccessCode(e.target.value)} />
-                    </>
-                  )}
-                  <button className="primary-button" disabled={busy || (!demoMode && !accountEnabled)}>
-                    {busy ? "Opening…" : demoMode ? "Launch demo" : entry === "signup" ? "Create account" : "Sign in"} <ArrowUpRight size={16} />
+            {sessionKind && sessionKind !== (demoMode ? "demo" : "product") && (
+              <div className="panel-card" style={{ marginBottom: 14 }}>
+                <p className="muted" style={{ marginBottom: 10 }}>
+                  You currently have an active {sessionKind === "demo" ? "judge demo" : "customer workspace"} session. Signing in below will switch cleanly without losing your saved history.
+                </p>
+                <Link className="text-link" href={demoMode ? "/workspace" : "/demo"}>Return to current workspace</Link>
+              </div>
+            )}
+            {!demoMode && (
+              <div className="entry-tabs">
+                {(["signup", "login"] as const).map(item => (
+                  <button
+                    key={item}
+                    type="button"
+                    aria-pressed={entry === item}
+                    className={entry === item ? "active-entry" : ""}
+                    onClick={() => { setEntry(item); setPassword(""); setPasswordVisible(false); setError(""); setNotice(""); }}
+                  >
+                    {item === "signup" ? "Create account" : "Sign in"}
                   </button>
-                </form>
-              </>
+                ))}
+              </div>
+            )}
+            {!demoMode && !accountEnabled && (
+              <p className="muted">Email signup requires Supabase Auth URL and publishable key configuration.</p>
+            )}
+            <form onSubmit={openWorkspace}>
+              {!demoMode && entry === "signup" && (
+                <>
+                  <label htmlFor="full-name">Full name</label>
+                  <input id="full-name" required type="text" minLength={2} maxLength={100} autoComplete="name" value={fullName} onChange={e => setFullName(e.target.value)} placeholder="Ada Lovelace" />
+                </>
+              )}
+              {!demoMode && (
+                <>
+                  <label htmlFor="email">Email address</label>
+                  <input id="email" required type="email" maxLength={254} autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" />
+                </>
+              )}
+              {!demoMode && entry !== "recover" && (
+                <>
+                  <label htmlFor="account-password">Password</label>
+                  <div className="password-field">
+                    <input
+                      id="account-password"
+                      required
+                      type={passwordVisible ? "text" : "password"}
+                      minLength={12}
+                      maxLength={128}
+                      autoComplete={entry === "signup" ? "new-password" : "current-password"}
+                      value={password}
+                      onChange={e => setPassword(e.target.value)}
+                      placeholder="At least 12 characters"
+                    />
+                    <button className="icon-button" type="button" aria-label={passwordVisible ? "Hide password" : "Show password"} onClick={() => setPasswordVisible(v => !v)}>
+                      {passwordVisible ? <EyeOff size={18} /> : <Eye size={18} />}
+                    </button>
+                  </div>
+                </>
+              )}
+              {demoMode && !publicDemo && (
+                <>
+                  <label htmlFor="access-code">Judge access code</label>
+                  <input id="access-code" type="password" autoComplete="off" required maxLength={256} value={accessCode} onChange={e => setAccessCode(e.target.value)} />
+                </>
+              )}
+              <button className="primary-button" disabled={busy || (!demoMode && !accountEnabled)}>
+                {busy ? "Opening…" : demoMode ? "Launch demo" : entry === "signup" ? "Create account" : entry === "recover" ? "Send recovery link" : "Sign in"} <ArrowUpRight size={16} />
+              </button>
+            </form>
+            {!demoMode && entry === "login" && (
+              <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 10 }}>
+                <button type="button" className="text-link" onClick={() => { setEntry("recover"); setError(""); setNotice(""); }}>Forgot password?</button>
+                <button type="button" className="text-link" disabled={!email} onClick={() => {
+                  if (!email) return;
+                  request("/api/session/product", { method: "POST", body: { action: "resend", email } })
+                    .then(() => setNotice("If unconfirmed, a verification email has been resent."))
+                    .catch(err => setFailure(err));
+                }}>Resend confirmation</button>
+              </div>
             )}
             {notice && <p className="form-feedback" role="status">{notice}</p>}
             {error && <p className="workspace-error guest-error" role="alert">{error}</p>}
@@ -647,6 +720,9 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
             </aside>
 
             <div className="workspace-content">
+              {!demoMode && profile?.needsProfileCompletion && (
+                <ProfileCompletionBanner onCompleted={updated => setProfile(updated)} />
+              )}
               {error && <p className="workspace-error" role="alert">{error}</p>}
               {notice && <p className="form-feedback" role="status">{notice}</p>}
 
@@ -827,7 +903,7 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                       </div>
 
                       {run.fixtureVersion === "mission-v1" && run.artifact ? (
-                        <MissionResult run={run} onQaAdded={setRun} />
+                        <MissionResult run={run} onQaAdded={setRun} voiceEnabled={voiceEnabled || live.enabled} />
                       ) : (
                         <>
                           {packet && <DecisionReport packet={packet} />}
@@ -1093,6 +1169,24 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                     <button className="secondary-button" onClick={() => setTab("settings")}>Manage API keys & deletion</button>
                   </div>
                 </section>
+              )}
+
+              {tab === "profile" && !demoMode && (
+                <ProfilePanel
+                  profile={profile}
+                  onProfileChange={next => setProfile(next)}
+                  onLogout={logout}
+                  onAccountDeleted={msg => {
+                    setSession("guest");
+                    setSessionKind(null);
+                    setProfile(null);
+                    setRun(null);
+                    setAgents([]);
+                    setHistory([]);
+                    setConnections([]);
+                    setNotice(msg);
+                  }}
+                />
               )}
 
               {tab === "settings" && (

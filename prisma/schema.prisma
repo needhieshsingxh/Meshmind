@@ -43,19 +43,38 @@ model DemoSession {
   connectionActivity  ConnectionActivity[]
   providerKey         UserProviderKey?
   savedMissions       SavedMission[]
+  oauthStates         OAuthState[]
 
   @@index([expiresAt])
   @@schema("meshmind")
 }
 
 model DemoAccount {
-  authUserId String      @id @db.Uuid
-  handle     String      @unique @db.VarChar(24)
-  kind       String      @default("demo") @db.VarChar(12)
-  sessionId  String      @unique @db.Uuid
-  createdAt  DateTime    @default(now()) @db.Timestamptz(3)
-  session    DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  authUserId         String      @id @db.Uuid
+  handle             String      @unique @db.VarChar(24)
+  kind               String      @default("demo") @db.VarChar(12)
+  fullName           String?     @db.VarChar(100)
+  email              String?     @db.VarChar(254)
+  avatarData         String?
+  profileCompletedAt DateTime?   @db.Timestamptz(3)
+  sessionId          String      @unique @db.Uuid
+  createdAt          DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt          DateTime    @default(now()) @updatedAt @db.Timestamptz(3)
+  session            DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
+  @@schema("meshmind")
+}
+
+model OAuthState {
+  stateHash       String      @id @db.Char(64)
+  sessionId       String      @db.Uuid
+  provider        String      @db.VarChar(24)
+  codeVerifierEnc String
+  expiresAt       DateTime    @db.Timestamptz(3)
+  createdAt       DateTime    @default(now()) @db.Timestamptz(3)
+  session         DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, expiresAt])
   @@schema("meshmind")
 }
 
@@ -78,8 +97,12 @@ model Connection {
   description           String               @default("") @db.VarChar(240)
   kind                  String               @db.VarChar(8)
   url                   String               @db.VarChar(700)
+  authType              String               @default("bearer") @db.VarChar(20)
+  authHeaderName        String?              @db.VarChar(64)
   encryptedToken        String?
   hasToken              Boolean              @default(false)
+  encryptedHeaders      String?
+  hasHeaders            Boolean              @default(false)
   permissions           String[]
   enabled               Boolean              @default(true)
   authorizedForMissions Boolean              @default(false)

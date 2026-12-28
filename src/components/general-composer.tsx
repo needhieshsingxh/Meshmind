@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState, type ChangeEvent } from "react";
-import { ArrowUpRight, Bookmark, Cable, FileUp, Mic, MicOff, ShieldCheck, Sparkles, X } from "lucide-react";
+import { useState, type ChangeEvent } from "react";
+import { ArrowUpRight, Bookmark, Cable, FileUp, ShieldCheck, Sparkles, X } from "lucide-react";
 import type { MissionDocument } from "@/domain/document-parser";
 import { MISSION_TEMPLATES, type MissionTemplate } from "@/domain/mission-templates";
 import { missionLabels, type ExecutionMode, type MissionType } from "@/domain/mission-engine";
-import { voiceSeconds, voiceMaxBytes } from "@/domain/voice";
 import { usePreferences } from "./preferences";
+import { VoiceWidget } from "./voice-widget";
 
 type ConnectionSummary = {
   id: string;
@@ -59,29 +59,7 @@ export function GeneralComposer({
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-
-  // Push-to-talk MediaRecorder state
-  const [listening, setListening] = useState(false);
-  const [translating, setTranslating] = useState(false);
-  const [recSeconds, setRecSeconds] = useState(0);
   const [voiceMode, setVoiceMode] = useState<"translate" | "transcribe">("translate");
-  const recorderRef = useRef<MediaRecorder | null>(null);
-  const streamRef = useRef<MediaStream | null>(null);
-  const tickRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const capRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cancelledRef = useRef(false);
-  const abortRef = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    return () => {
-      cancelledRef.current = true;
-      abortRef.current?.abort();
-      if (tickRef.current) clearInterval(tickRef.current);
-      if (capRef.current) clearTimeout(capRef.current);
-      if (recorderRef.current?.state === "recording") recorderRef.current.stop();
-      streamRef.current?.getTracks().forEach(track => track.stop());
-    };
-  }, []);
 
   const showAttendanceThreshold = missionType === "attendance" || /\battendance|उपस्थिति/i.test(objective);
   const authorizedConnections = connections.filter(c => c.enabled && c.authorizedForMissions);
@@ -139,109 +117,6 @@ export function GeneralComposer({
     setMessage(`Template loaded: ${tpl.title}. Review and click Assign mission when ready.`);
   }
 
-  function cleanupAudio() {
-    if (tickRef.current) clearInterval(tickRef.current);
-    if (capRef.current) clearTimeout(capRef.current);
-    streamRef.current?.getTracks().forEach(track => track.stop());
-    streamRef.current = null;
-    recorderRef.current = null;
-    setListening(false);
-    setRecSeconds(0);
-  }
-
-  async function startRecording() {
-    setError("");
-    setMessage("");
-    if (!voiceEnabled && !live.enabled) {
-      setError("Configure a Groq API key in Settings or server environment for push-to-talk transcription.");
-      return;
-    }
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
-      setError("Microphone recording requires a supported browser over HTTPS or localhost.");
-      return;
-    }
-    cancelledRef.current = false;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      if (cancelledRef.current) { stream.getTracks().forEach(t => t.stop()); return; }
-      streamRef.current = stream;
-      const mime = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find(type => MediaRecorder.isTypeSupported(type));
-      const recorder = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
-      recorderRef.current = recorder;
-      const chunks: Blob[] = [];
-      let size = 0, oversize = false;
-
-      recorder.ondataavailable = ev => {
-        size += ev.data.size;
-        if (size > voiceMaxBytes) {
-          oversize = true;
-          if (recorder.state === "recording") recorder.stop();
-        } else if (ev.data.size > 0) {
-          chunks.push(ev.data);
-        }
-      };
-      recorder.onerror = () => {
-        cancelledRef.current = true;
-        cleanupAudio();
-        setError("Microphone recording failed. Check permissions.");
-      };
-      recorder.onstop = async () => {
-        const wasCancelled = cancelledRef.current;
-        cleanupAudio();
-        if (wasCancelled) return;
-        if (oversize || !size) {
-          setError("Recording was empty or exceeded the 2 MB limit.");
-          return;
-        }
-        const blob = new Blob(chunks, { type: recorder.mimeType || mime || "audio/webm" });
-        setTranslating(true);
-        setMessage(voiceMode === "transcribe" ? "Transcribing speech with Groq Whisper…" : "Translating speech to English with Groq Whisper…");
-        const controller = new AbortController();
-        abortRef.current = controller;
-        try {
-          const res = await fetch(`/api/voice?mode=${voiceMode}`, {
-            method: "POST",
-            headers: { "Content-Type": blob.type },
-            body: blob,
-            signal: controller.signal,
-          });
-          const data = await res.json();
-          if (!res.ok) throw new Error(String(data.error ?? "voice_failed").replaceAll("_", " "));
-          if (typeof data.text === "string") {
-            setObjective(prev => (prev ? `${prev} ${data.text}` : data.text).slice(0, 1500));
-            setMessage("Review and edit the transcript before assigning the mission.");
-          }
-        } catch (err) {
-          if (!cancelledRef.current) setError(err instanceof Error ? err.message : "Voice transcription failed.");
-        } finally {
-          if (!cancelledRef.current) setTranslating(false);
-        }
-      };
-
-      recorder.start(250);
-      setListening(true);
-      setRecSeconds(0);
-      tickRef.current = setInterval(() => setRecSeconds(s => s + 1), 1000);
-      capRef.current = setTimeout(() => { if (recorder.state === "recording") recorder.stop(); }, voiceSeconds * 1000);
-    } catch (err) {
-      cleanupAudio();
-      const name = err instanceof Error ? err.name : "";
-      setError(name === "NotAllowedError" ? "Microphone permission denied." : name === "NotFoundError" ? "No microphone detected." : "Could not start recording.");
-    }
-  }
-
-  function stopRecording() {
-    if (recorderRef.current?.state === "recording") recorderRef.current.stop();
-  }
-
-  function cancelRecording() {
-    cancelledRef.current = true;
-    abortRef.current?.abort();
-    if (recorderRef.current?.state === "recording") recorderRef.current.stop();
-    else cleanupAudio();
-    setMessage("Recording cancelled.");
-  }
-
   function submit() {
     setError("");
     if (objective.trim().length < 5) {
@@ -287,12 +162,12 @@ export function GeneralComposer({
         </div>
       </div>
 
-      <div className={`command-input ${listening ? "is-recording" : ""}`}>
+      <div className="command-input">
         <textarea
           aria-label="Mission objective"
           maxLength={1500}
           rows={3}
-          disabled={disabled || listening}
+          disabled={disabled}
           value={objective}
           onChange={e => setObjective(e.target.value)}
           placeholder={t(
@@ -301,27 +176,15 @@ export function GeneralComposer({
           )}
         />
         <div className="composer-input-tools">
-          {!listening ? (
-            <button
-              type="button"
-              className="icon-button"
-              disabled={disabled || translating}
-              title="Push-to-talk voice input (Groq Whisper)"
-              aria-label="Start voice recording"
-              onClick={() => void startRecording()}
-            >
-              <Mic size={18} />
-            </button>
-          ) : (
-            <div className="recording-controls">
-              <span className="rec-dot" aria-hidden="true" />
-              <span className="rec-timer">{recSeconds}s / {voiceSeconds}s</span>
-              <button type="button" className="icon-button voice-active" aria-label="Stop and transcribe" onClick={stopRecording}>
-                <MicOff size={17} />
-              </button>
-              <button type="button" className="compact-button" onClick={cancelRecording}>Cancel</button>
-            </div>
-          )}
+          <VoiceWidget
+            voiceEnabled={voiceEnabled || live.enabled}
+            mode={voiceMode}
+            disabled={disabled}
+            continuousAvailable
+            onTranscript={text => setObjective(prev => (prev ? `${prev} ${text}` : text).slice(0, 1500))}
+            onError={msg => setError(msg)}
+            onStatus={msg => setMessage(msg)}
+          />
         </div>
       </div>
 
@@ -431,7 +294,7 @@ export function GeneralComposer({
               <Bookmark size={15} /> Save
             </button>
           )}
-          <button type="button" className="primary-button" disabled={disabled || uploading || translating || listening} onClick={submit}>
+          <button type="button" className="primary-button" disabled={disabled || uploading} onClick={submit}>
             <Sparkles size={15} /> {t("Assign mission", "मिशन सौंपें")} <ArrowUpRight size={16} />
           </button>
         </div>
