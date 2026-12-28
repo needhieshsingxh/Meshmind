@@ -3,7 +3,11 @@ export type ConfigVariable = "DATABASE_URL" | "DEMO_ACCESS_CODE" | "AGENT_KEY_SE
 export type ConfigIssue = { variable: ConfigVariable; message: string };
 export type BackendConfig = { databaseUrl: string; accessCode: string; keySecret: string; origin: string };
 export function effectiveOrigin(env: Record<string, string | undefined>, mode?: string) {
-  return env.APP_ORIGIN || (mode === "development" ? "http://localhost:3000" : undefined);
+  const raw = env.APP_ORIGIN?.trim()
+    || (env.VERCEL_ENV === "production" ? "https://meshmind-one.vercel.app" : undefined)
+    || (mode === "development" ? "http://localhost:3000" : undefined);
+  if (!raw) return undefined;
+  return env.VERCEL_ENV === "production" ? raw.replace(/\/+$/, "") : raw;
 }
 function validDatabaseUrl(value: string) {
   try {

@@ -1,12 +1,12 @@
 "use client";
 
 import { useState, type ChangeEvent } from "react";
-import { ArrowUpRight, Bookmark, Cable, FileUp, ShieldCheck, SlidersHorizontal, Sparkles, X } from "lucide-react";
+import { ArrowUpRight, Bookmark, Cable, FileUp, Globe, ShieldCheck, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import type { MissionDocument } from "@/domain/document-parser";
-import { MISSION_TEMPLATES, type MissionTemplate } from "@/domain/mission-templates";
-import { missionLabels, type ExecutionMode, type MissionType } from "@/domain/mission-engine";
+import { detectRequestedProviders, missionLabels, type ExecutionMode, type MissionType } from "@/domain/mission-engine";
 import { usePreferences } from "./preferences";
 import { VoiceWidget } from "./voice-widget";
+import type { NetworkAgent } from "./agent-network-panel";
 
 type ConnectionSummary = {
   id: string;
@@ -22,6 +22,7 @@ export type LaunchGeneralPayload = {
   missionType?: MissionType;
   documents: MissionDocument[];
   connectionIds: string[];
+  networkAgentIds: string[];
   executionMode: ExecutionMode;
   mode: "fixture" | "live";
   threshold?: number;
@@ -31,6 +32,8 @@ export type LaunchGeneralPayload = {
 
 export function GeneralComposer({
   connections,
+  networkAgents,
+  initialNetworkAgentIds = [],
   live,
   voiceEnabled,
   disabled,
@@ -40,6 +43,8 @@ export function GeneralComposer({
   onOpenConnections,
 }: {
   connections: ConnectionSummary[];
+  networkAgents: NetworkAgent[];
+  initialNetworkAgentIds?: string[];
   live: { enabled: boolean; model: string | null };
   voiceEnabled: boolean;
   disabled: boolean;
@@ -56,6 +61,7 @@ export function GeneralComposer({
   const [threshold, setThreshold] = useState(prefill?.threshold ?? 75);
   const [approvalRequired, setApprovalRequired] = useState(false);
   const [selectedConns, setSelectedConns] = useState<string[]>([]);
+  const [selectedNetwork, setSelectedNetwork] = useState<string[]>(initialNetworkAgentIds);
   const [documents, setDocuments] = useState<MissionDocument[]>([]);
   const [uploading, setUploading] = useState(false);
   const [message, setMessage] = useState("");
@@ -64,21 +70,31 @@ export function GeneralComposer({
 
   const showAttendanceThreshold = missionType === "attendance" || /\battendance|उपस्थिति/i.test(objective);
   const authorizedConnections = connections.filter(c => c.enabled && c.authorizedForMissions);
-  // Keep execution mode honest: never leave stale "live" selected when provider is unavailable.
+  const namedProviders = detectRequestedProviders(objective);
+  const matchedAutoConn = selectedConns.length === 0 && namedProviders.length > 0
+    ? authorizedConnections.filter(c => c.provider && namedProviders.includes(c.provider as typeof namedProviders[number]))
+    : [];
+  const missingProvider = selectedConns.length === 0 && namedProviders.length > 0 && matchedAutoConn.length === 0
+    ? namedProviders[0]
+    : null;
+
+  const usingExternalSource = selectedConns.length > 0 || matchedAutoConn.length > 0;
   const activeRunMode: "auto" | "fixture" | "live" = runMode === "live" && !live.enabled ? "auto" : runMode;
   const effectiveMode: "fixture" | "live" = activeRunMode === "auto"
-    ? (selectedConns.length > 0 && live.enabled ? "live" : "fixture")
+    ? (usingExternalSource && live.enabled ? "live" : "fixture")
     : activeRunMode;
-  const hasAnySource = documents.length > 0 || selectedConns.length > 0;
-  const looksLikeResearch = missionType === "research" || /\b(?:research|search the web|look up online|latest news|browse web)\b/i.test(objective);
 
   const executionStatusLabel = (() => {
-    if (selectedConns.length > 0 && effectiveMode === "live") return `Live Groq + ${selectedConns.length} authorized source(s)`;
-    if (selectedConns.length > 0 && effectiveMode !== "live") return "Source selected — enable Live Groq tools";
+    if (missingProvider) return `Needs ${missingProvider.replaceAll("_", " ")} connected in Integrations`;
+    if (usingExternalSource && effectiveMode === "live") {
+      const count = selectedConns.length || matchedAutoConn.length;
+      return `Live Groq + ${count} authorized source(s)`;
+    }
+    if (usingExternalSource && effectiveMode !== "live") return "Connected source requires Live Groq tools";
     if (effectiveMode === "live" && documents.length > 0) return `Live Groq (${live.model}) on attached file(s)`;
-    if (effectiveMode === "live") return `Live Groq (${live.model}) — no web search tool`;
+    if (effectiveMode === "live") return `Live Groq (${live.model}) — attachment-free collaboration`;
     if (documents.length > 0) return "Deterministic verified on attached file(s)";
-    return "No source attached (no live web search)";
+    return "Attachment-free — 3-agent collaborative plan & verification";
   })();
 
   function clearFeedback() {
@@ -117,43 +133,21 @@ export function GeneralComposer({
     }
   }
 
-  async function applyTemplate(tpl: MissionTemplate) {
-    setError("");
-    setMessage(`Loading template "${tpl.title}" (synthetic example data)…`);
-    setObjective(tpl.objective);
-    setMissionType(tpl.missionType);
-    setExecutionMode(tpl.executionMode);
-    if (tpl.threshold) setThreshold(tpl.threshold);
-
-    const loaded: MissionDocument[] = [];
-    for (const sf of tpl.sampleFiles) {
-      const mime = sf.kind === "csv" ? "text/csv" : sf.kind === "json" ? "application/json" : sf.kind === "md" ? "text/markdown" : "text/plain";
-      const file = new File([sf.content], sf.name, { type: mime });
-      const fd = new FormData();
-      fd.append("file", file);
-      const res = await fetch("/api/missions/parse", { method: "POST", body: fd });
-      const data = await res.json();
-      if (res.ok && data.document) loaded.push(data.document);
-    }
-    setDocuments(loaded);
-    setMessage(`Template loaded: ${tpl.title}. Click Assign mission when ready.`);
-  }
-
   function submit() {
     setError("");
     if (objective.trim().length < 5) {
       setError("Describe what you would like your agents to accomplish.");
       return;
     }
-    if (!hasAnySource && looksLikeResearch) {
-      setError("Live web search is not available in Meshmind. Attach a document/dataset or select an authorized connected source (GitHub, Notion, Slack, Drive, Gmail, REST, or MCP) for grounded research.");
+    if (missingProvider) {
+      setError(`Connect and authorize ${missingProvider.replaceAll("_", " ")} inside Integrations before running this objective.`);
       return;
     }
-    if (selectedConns.length > 0 && effectiveMode !== "live") {
+    if (usingExternalSource && effectiveMode !== "live") {
       setError(
         live.enabled
-          ? "Selected external connections require Live Groq tools mode. Open Advanced options to switch to Live Groq tools, or uncheck the connection."
-          : "Selected external connections require Live Groq tools. Add a Groq API key in Settings, or upload a file snapshot instead.",
+          ? "Selected or auto-discovered connections require Live Groq tools mode. Open Advanced options to switch to Live Groq tools."
+          : "Connected source missions require Live Groq tools. Add a Groq API key in Settings first.",
       );
       return;
     }
@@ -161,11 +155,13 @@ export function GeneralComposer({
     if (useLive && !window.confirm("Send the objective and sanitized input summaries to Groq for tool-calling execution? No saved credentials or tokens are ever shared with the model.")) {
       return;
     }
+    const finalConns = selectedConns.length > 0 ? selectedConns : matchedAutoConn.map(c => c.id);
     onLaunch({
       objective: objective.trim(),
       ...(missionType !== "auto" ? { missionType } : {}),
       documents,
-      connectionIds: selectedConns,
+      connectionIds: finalConns,
+      networkAgentIds: selectedNetwork,
       executionMode,
       mode: useLive ? "live" : "fixture",
       ...(showAttendanceThreshold ? { threshold } : {}),
@@ -178,11 +174,11 @@ export function GeneralComposer({
     <section className="mission-composer general-composer" aria-label="Mission composer">
       <div className="section-heading" style={{ marginBottom: 10 }}>
         <div>
-          <h2 style={{ fontSize: 22 }}>{t("What would you like your agents to accomplish?", "आप अपने एजेंटों से क्या पूरा करवाना चाहते हैं?")}</h2>
+          <h2 style={{ fontSize: 22 }}>{t("What should your agent team accomplish?", "आपकी एजेंट टीम को क्या पूरा करना है?")}</h2>
           <p className="muted">
             {t(
-              "Describe an objective in plain language, attach files, or connect authorized tools. Meshmind automatically plans, discovers agents, and verifies results.",
-              "सामान्य भाषा में उद्देश्य लिखें, फ़ाइल जोड़ें या कनेक्टर चुनें। Meshmind स्वतः एजेंट चुनकर परिणाम सत्यापित करेगा।",
+              "No attachment is required for general objectives. Add files or connect authorized tools only when your task needs external data.",
+              "सामान्य उद्देश्यों के लिए फ़ाइल आवश्यक नहीं है। बाहरी डेटा के लिए ही फ़ाइल या अधिकृत स्रोत जोड़ें।",
             )}
           </p>
         </div>
@@ -197,8 +193,8 @@ export function GeneralComposer({
           value={objective}
           onChange={e => { setObjective(e.target.value); clearFeedback(); }}
           placeholder={t(
-            "e.g. Compare these two proposals across pricing and SLA, audit this CSV, or summarize my connected GitHub repo…",
-            "जैसे: इन दोनों प्रस्तावों की कीमत और SLA की तुलना करें, या इस CSV की गुणवत्ता जाँचें…",
+            "e.g. Plan a 3-step API rollout checklist, analyze my connected Notion books page, or compare two attached specs…",
+            "जैसे: API रोलआउट की 3-चरणीय योजना बनाएँ, मेरे Notion books पेज का विश्लेषण करें, या दो दस्तावेज़ों की तुलना करें…",
           )}
         />
         <div className="composer-input-tools">
@@ -228,6 +224,12 @@ export function GeneralComposer({
         </div>
       )}
 
+      {matchedAutoConn.length > 0 && (
+        <p className="form-feedback" role="status" style={{ marginTop: 8 }}>
+          Will auto-discover authorized source: <strong>{matchedAutoConn.map(c => c.name).join(", ")}</strong>.
+        </p>
+      )}
+
       {authorizedConnections.length > 0 && (
         <div className="conn-selector-row">
           <span className="muted">Sources:</span>
@@ -239,6 +241,27 @@ export function GeneralComposer({
                 onChange={() => { setSelectedConns(prev => prev.includes(conn.id) ? prev.filter(x => x !== conn.id) : [...prev, conn.id]); clearFeedback(); }}
               />
               <span>{conn.name} ({conn.kind.toUpperCase()})</span>
+            </label>
+          ))}
+        </div>
+      )}
+
+      {networkAgents.length > 0 && (
+        <div className="conn-selector-row">
+          <span className="muted"><Globe size={12} style={{ verticalAlign: "-2px" }} /> Network partners:</span>
+          {networkAgents.slice(0, 6).map(agent => (
+            <label key={agent.id} className="inline-check">
+              <input
+                type="checkbox"
+                checked={selectedNetwork.includes(agent.id)}
+                onChange={() => {
+                  setSelectedNetwork(prev =>
+                    prev.includes(agent.id) ? prev.filter(x => x !== agent.id) : [...prev, agent.id].slice(0, 2),
+                  );
+                  clearFeedback();
+                }}
+              />
+              <span>{agent.name} ({agent.reputation}/100)</span>
             </label>
           ))}
         </div>
@@ -337,18 +360,6 @@ export function GeneralComposer({
 
       {error && <p className="workspace-error" role="alert">{error}</p>}
       {message && <p className="form-feedback" role="status">{message}</p>}
-
-      <div className="template-strip">
-        <span className="muted">Starter templates (explicit synthetic examples):</span>
-        <div className="template-chips">
-          {MISSION_TEMPLATES.map(tpl => (
-            <button key={tpl.id} type="button" disabled={disabled || uploading} className="template-chip" onClick={() => void applyTemplate(tpl)}>
-              <strong>{tpl.title}</strong>
-              <small>{tpl.category}</small>
-            </button>
-          ))}
-        </div>
-      </div>
     </section>
   );
 }

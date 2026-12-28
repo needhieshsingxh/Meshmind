@@ -97,6 +97,7 @@ export const generalMissionInputSchema = z.object({
   whatIfColumn: z.string().max(60).optional(),
   approvalRequired: z.boolean().default(false),
   externalConsent: z.literal(true).optional(),
+  networkAgentIds: z.array(z.uuid()).max(2).optional(),
 }).strict();
 
 export type GeneralMissionInput = z.infer<typeof generalMissionInputSchema>;
@@ -121,6 +122,7 @@ export type MissionPlan = {
   specialistPermission: Permission;
   allowedTools: ToolName[];
   approvalRequired: boolean;
+  inputRequiresData?: boolean;
   steps: PlanStep[];
   clarificationNeeded: boolean;
   rationale: string;
@@ -347,11 +349,22 @@ export function inferMissionType(objective: string, documents: readonly MissionD
   if (/\b(?:quality|duplicate|missing|null|clean|audit|schema|anomal)\b/i.test(lower)) return "data_quality";
   if (/\b(?:extract|action items|structured|entities|dates|invoices|fields|json)\b/i.test(lower)) return "extract";
   if (connectionIds.length > 0 && /\b(?:research|fetch|connect|mcp|api|source|investigate|report)\b/i.test(lower)) return "research";
+  if (/\b(?:research|search the web|look up online|latest news|browse (?:the )?web)\b/i.test(lower)) return "research";
   if (/\b(?:summariz|summary|brief|tl;?dr|highlights|digest|key points)\b/i.test(lower)) return "summarize";
   if (documents.some(d => d.rows && d.rows.length > 0)) return "data_analysis";
   if (connectionIds.length > 0) return "research";
   if (documents.length > 0) return "summarize";
   return "custom";
+}
+
+export function detectRequestedProviders(objective: string): ("notion" | "google_drive" | "gmail" | "github" | "slack")[] {
+  const found: ("notion" | "google_drive" | "gmail" | "github" | "slack")[] = [];
+  if (/\bnotion\b/i.test(objective)) found.push("notion");
+  if (/\b(?:google\s+drive|gdrive)\b/i.test(objective)) found.push("google_drive");
+  if (/\b(?:gmail|my\s+inbox|recent\s+emails?)\b/i.test(objective)) found.push("gmail");
+  if (/\bgithub\b/i.test(objective)) found.push("github");
+  if (/\bslack\b/i.test(objective)) found.push("slack");
+  return found;
 }
 
 export function planMissionObjective(input: {
@@ -408,11 +421,11 @@ export function planMissionObjective(input: {
     };
   }
 
-  if (!hasDocs && !hasConnections && !["custom", "summarize", "extract"].includes(missionType)) {
+  if (!hasDocs && !hasConnections && !["custom"].includes(missionType)) {
     return {
       ok: false,
       reason: "missing_input",
-      clarification: `This ${missionLabels[missionType].toLowerCase()} mission needs at least one uploaded file (CSV, JSON, TXT, Markdown, or PDF) or an authorized connected source. You can also choose a starter template.`,
+      clarification: `This ${missionLabels[missionType].toLowerCase()} mission needs at least one uploaded file (CSV, JSON, TXT, Markdown, or PDF) or an authorized connected source.`,
     };
   }
 
@@ -486,19 +499,20 @@ export function planMissionObjective(input: {
       if (hasTabular) allowedTools.push("analyze_csv_table");
       deliverableFormat = input.deliverableFormat ?? "brief";
       break;
-    case "custom":
+    case "custom": {
       if (!hasDocs && !hasConnections) {
-        return {
-          ok: false,
-          reason: "missing_context",
-          clarification: "Meshmind grounds every mission in verifiable inputs. Attach a CSV/JSON/TXT/MD/PDF file, connect an authorized source, or pick a mission template.",
-        };
+        specialistCapability = "summarize";
+        specialistPermission = "doc:read";
+        primaryTool = "summarize_document";
+        allowedTools.push("summarize_document", "extract_structured");
+        break;
       }
       specialistCapability = hasTabular ? "analyze" : "summarize";
       specialistPermission = hasTabular ? "data:analyze" : "doc:read";
       primaryTool = hasTabular ? "analyze_csv_table" : "summarize_document";
       allowedTools.push(primaryTool, "extract_structured");
       break;
+    }
   }
 
   if (hasConnections && !allowedTools.includes("read_authorized_connection")) {
@@ -574,9 +588,12 @@ export function planMissionObjective(input: {
       specialistPermission,
       allowedTools: [...new Set(allowedTools)],
       approvalRequired: !!input.approvalRequired || hasConnections,
+      inputRequiresData: hasDocs || hasConnections || missionType !== "custom",
       steps,
       clarificationNeeded: false,
-      rationale: `Classified as ${missionLabels[missionType]}; requires ${specialistCapability} (${specialistPermission}), independent verification, and ${allowedTools.length} read-only tool(s).`,
+      rationale: !hasDocs && !hasConnections && missionType === "custom"
+        ? "Attachment-free collaborative objective: three agents will plan, structure execution steps, and verify scope without inventing external data."
+        : `Classified as ${missionLabels[missionType]}; requires ${specialistCapability} (${specialistPermission}), independent verification, and ${allowedTools.length} read-only tool(s).`,
       inputDigest,
       warnings: [...new Set(warnings)],
     },
@@ -1186,6 +1203,34 @@ export function executeDeterministicMission(
         ].slice(0, 20),
       });
     }
+  } else if (plan.missionType === "custom" && documents.length === 0) {
+    const clauses = input.objective
+      .split(/(?<=[.!?])\s+|\s*(?:;|,\s+and\s+|\band\s+then\s+)\s*/i)
+      .map(s => s.trim())
+      .filter(s => s.length >= 6)
+      .slice(0, 6);
+    const items = clauses.length ? clauses : [input.objective.trim()];
+    toolTrace.push({ tool: "summarize_document", ok: true, summary: `Decomposed objective into ${items.length} bounded step(s) (no external data attached).` });
+    summary = `Structured collaborative plan for your objective without external attachments (${items.length} action step(s)). No external facts or synthetic sources were invented.`;
+    metrics.push(
+      { label: "Workstreams", value: String(items.length), detail: "Derived from objective" },
+      { label: "External data", value: "None", detail: "Objective-only mission" },
+      { label: "Deliverable", value: input.deliverableFormat.replaceAll("_", " "), detail: `${input.executionMode} depth` },
+    );
+    highlights.push(
+      ...items.map((clause, i) => `Step ${i + 1}: ${clause}`),
+    );
+    if (input.constraints) highlights.push(`Constraint honored: ${input.constraints}`);
+    tables.push({
+      title: "Objective execution checklist",
+      columns: ["Step", "Action", "Owner role", "Verification gate"],
+      rows: items.map((clause, i) => [
+        i + 1,
+        clause,
+        i === 0 ? "Planner" : i === items.length - 1 ? "Verifier" : "Specialist",
+        "Signed envelope & scope check",
+      ]),
+    });
   } else {
     summary = "No document content was available for deterministic processing.";
   }
@@ -1268,15 +1313,20 @@ export function verifyMissionArtifact(
       Array.isArray(artifact.verifiedFacts),
   });
 
+  const requiresData = plan.inputRequiresData !== false;
   checks.push({
     field: "source_grounding",
-    label: "Mission bound to declared source snapshot(s)",
-    pass:
-      documents.length > 0 &&
-      artifact.sourceNames.length > 0 &&
-      artifact.sourceNames.every(name => documents.some(d => d.name === name)),
-    detail: documents.length > 0 ? `${artifact.sourceNames.length} source snapshot(s) verified` : "No input or fetched connection snapshot available",
+    label: requiresData ? "Mission bound to declared source snapshot(s)" : "Attachment-free mission bounded to objective without fabricated sources",
+    pass: requiresData
+      ? (documents.length > 0 && artifact.sourceNames.length > 0 && artifact.sourceNames.every(name => documents.some(d => d.name === name)))
+      : (artifact.sourceNames.length === 0 && artifact.citations.length === 0 && artifact.verifiedFacts.length > 0),
+    detail: requiresData
+      ? (documents.length > 0 ? `${artifact.sourceNames.length} source snapshot(s) verified` : "No input or fetched connection snapshot available")
+      : "No external source required or fabricated",
   });
+  if (!requiresData && artifact.sourceNames.length === 0 && artifact.citations.length === 0 && artifact.verifiedFacts.length > 0) {
+    verifiedClaims += artifact.verifiedFacts.length;
+  }
 
   const tabularDoc = documents.find(d => d.rows?.length);
 

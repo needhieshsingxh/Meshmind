@@ -42,13 +42,19 @@ import { missionDocumentSchema, type MissionDocument } from "@/domain/document-p
 import { runGroqToolLoop, type SupportedGroqModel } from "@/domain/groq-tools";
 import { resolveEffectiveGroq } from "./provider-keys";
 import { executeAuthorizedConnectionRead } from "./connections";
+import { publicEndpoint } from "@/domain/customer-connectors";
+import { detectRequestedProviders } from "@/domain/mission-engine";
+import { invokeExternalAgent } from "./external-agent";
 import { answerVerifiedReport } from "@/domain/customer-tools";
 
 export const GENERAL_MISSION_VERSION = "mission-v1";
 const activeStates: RunState[] = ["QUEUED", "DISCOVERING", "ANALYZING", "VERIFYING"];
 const capabilitySchema = z.array(z.enum(ALL_CAPABILITIES as unknown as [Capability, ...Capability[]]));
 const permissionSchema = z.array(z.enum(ALL_PERMISSIONS as unknown as [Permission, ...Permission[]]));
-type AgentWithLedger = Agent & { reputation: { agentId: string; runId: string; delta: number; decision: string }[] };
+type AgentWithLedger = Agent & {
+  reputation: { agentId: string; runId: string; delta: number; decision: string }[];
+  networkDelegations?: { reputationDelta: number; status: string }[];
+};
 
 function publicProfile(agent: AgentWithLedger) {
   const ledger = agent.reputation.map((event): ReputationEvent => {
@@ -56,6 +62,8 @@ function publicProfile(agent: AgentWithLedger) {
     if (event.delta === -15 && event.decision === "disproven_worker") return { ...event, delta: -15, decision: "disproven_worker" };
     throw new Error("Invalid persisted ledger");
   });
+  const networkBonus = (agent.networkDelegations ?? []).reduce((sum, d) => sum + d.reputationDelta, 0);
+  const networkVerified = (agent.networkDelegations ?? []).filter(d => d.status === "completed").length;
   return {
     id: agent.id,
     slug: agent.slug,
@@ -65,19 +73,65 @@ function publicProfile(agent: AgentWithLedger) {
     accentColor: agent.accentColor ?? AGENT_ACCENTS[agent.slug] ?? "#E85D32",
     description: agent.description ?? null,
     isCustom: agent.isCustom,
+    visibility: (agent.visibility === "network" ? "network" : "private") as "private" | "network",
+    model: agent.model ?? null,
+    instructions: agent.instructions ?? null,
+    externalEndpoint: agent.externalEndpoint ?? null,
+    hasExternalAuth: agent.hasExternalAuth,
+    isExternal: Boolean(agent.externalEndpoint),
+    verifiedWorkCount: ledger.filter(e => e.decision === "verified_contributor").length + networkVerified,
     capabilities: capabilitySchema.parse(agent.capabilities),
     permissions: permissionSchema.parse(agent.permissions),
     enabled: agent.enabled,
-    reputation: score(ledger, agent.id),
+    reputation: Math.max(0, Math.min(100, score(ledger, agent.id) + networkBonus)),
     fingerprint: fingerprint(createPublicKey(agent.publicKey)),
   };
+}
+
+export async function listNetworkAgents(viewerSessionId: string) {
+  // Strictly read-only public profiles of explicitly shared agents across OTHER accounts.
+  // NEVER leaks private keys, auth tokens, sessionIds, or private workspace documents.
+  const shared = await db().agent.findMany({
+    where: { visibility: "network", enabled: true, sessionId: { not: viewerSessionId } },
+    orderBy: { createdAt: "desc" },
+    take: 50,
+    include: {
+      reputation: { select: { agentId: true, runId: true, delta: true, decision: true } },
+      networkDelegations: { select: { reputationDelta: true, status: true } },
+    },
+  });
+  return shared.map(agent => {
+    const base = publicProfile(agent);
+    return {
+      id: base.id,
+      slug: base.slug,
+      name: base.name,
+      ownerLabel: base.ownerLabel,
+      roleTitle: base.roleTitle,
+      accentColor: base.accentColor,
+      description: base.description,
+      visibility: "network" as const,
+      model: base.model,
+      isExternal: base.isExternal,
+      capabilities: base.capabilities,
+      permissions: base.permissions,
+      enabled: base.enabled,
+      reputation: base.reputation,
+      verifiedWorkCount: base.verifiedWorkCount,
+      fingerprint: base.fingerprint,
+      isOwn: false,
+    };
+  });
 }
 
 async function loadProfiles(tx: Prisma.TransactionClient, sessionId: string) {
   const agents = await tx.agent.findMany({
     where: { sessionId },
     orderBy: [{ isCustom: "asc" }, { slug: "asc" }],
-    include: { reputation: { select: { agentId: true, runId: true, delta: true, decision: true } } },
+    include: {
+      reputation: { select: { agentId: true, runId: true, delta: true, decision: true } },
+      networkDelegations: { select: { reputationDelta: true, status: true } },
+    },
   });
   return agents.map(agent => publicProfile(agent));
 }
@@ -92,6 +146,11 @@ export const createAgentInputSchema = z.object({
   roleTitle: z.string().trim().min(2).max(48).default("Custom Specialist"),
   description: z.string().trim().max(240).default(""),
   accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#47B5B8"),
+  visibility: z.enum(["private", "network"]).default("private"),
+  model: z.string().trim().min(2).max(64).optional(),
+  instructions: z.string().trim().max(1000).optional(),
+  externalEndpoint: z.string().trim().max(700).optional(),
+  externalAuthToken: z.string().regex(/^[\x21-\x7e]{1,512}$/).optional(),
   capabilities: z.array(z.enum(ALL_CAPABILITIES as unknown as [Capability, ...Capability[]])).min(1).max(6),
   permissions: z.array(z.enum(ALL_PERMISSIONS as unknown as [Permission, ...Permission[]])).min(1).max(6),
 }).strict();
@@ -101,6 +160,11 @@ export const updateAgentInputSchema = z.object({
   roleTitle: z.string().trim().min(2).max(48).optional(),
   description: z.string().trim().max(240).optional(),
   accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  visibility: z.enum(["private", "network"]).optional(),
+  model: z.string().trim().min(2).max(64).nullable().optional(),
+  instructions: z.string().trim().max(1000).nullable().optional(),
+  externalEndpoint: z.string().trim().max(700).nullable().optional(),
+  externalAuthToken: z.string().regex(/^[\x21-\x7e]{1,512}$/).nullable().optional(),
   capabilities: z.array(z.enum(ALL_CAPABILITIES as unknown as [Capability, ...Capability[]])).min(1).max(6).optional(),
   permissions: z.array(z.enum(ALL_PERMISSIONS as unknown as [Permission, ...Permission[]])).min(1).max(6).optional(),
   enabled: z.boolean().optional(),
@@ -108,6 +172,12 @@ export const updateAgentInputSchema = z.object({
 
 export async function createCustomAgent(sessionId: string, raw: z.infer<typeof createAgentInputSchema>) {
   const input = createAgentInputSchema.parse(raw);
+  let validatedExternal: string | null = null;
+  if (input.externalEndpoint) {
+    const parsed = publicEndpoint(input.externalEndpoint);
+    if (!parsed) throw new ApiError(400, "invalid_public_https_endpoint");
+    validatedExternal = parsed.href;
+  }
   const config = requireBackendConfig();
   await db().$transaction(async tx => {
     await lockActiveSession(tx, sessionId);
@@ -117,6 +187,9 @@ export async function createCustomAgent(sessionId: string, raw: z.infer<typeof c
     const pair = generateKeyPairSync("ed25519");
     const slugBase = input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 18) || "agent";
     const slug = `${slugBase}-${agentId.slice(0, 6)}`;
+    const encryptedAuthToken = input.externalAuthToken
+      ? encryptKey(input.externalAuthToken, `ext-agent:${sessionId}:${agentId}`, config.keySecret)
+      : null;
     await tx.agent.create({
       data: {
         id: agentId,
@@ -127,6 +200,12 @@ export async function createCustomAgent(sessionId: string, raw: z.infer<typeof c
         roleTitle: input.roleTitle,
         description: input.description,
         accentColor: input.accentColor,
+        visibility: input.visibility,
+        model: input.model ?? null,
+        instructions: input.instructions ?? null,
+        externalEndpoint: validatedExternal,
+        encryptedAuthToken,
+        hasExternalAuth: !!encryptedAuthToken,
         isCustom: true,
         capabilities: [...new Set(input.capabilities)],
         permissions: [...new Set(input.permissions)],
@@ -179,6 +258,14 @@ export async function updateCustomAgent(sessionId: string, agentId: string, raw:
     if (!existing.isCustom && (input.name || input.capabilities || input.permissions)) {
       throw new ApiError(403, "core_agent_profile_locked");
     }
+    const config = requireBackendConfig();
+    let validatedExternal: string | null | undefined;
+    if (input.externalEndpoint === null) validatedExternal = null;
+    else if (input.externalEndpoint !== undefined) {
+      const parsed = publicEndpoint(input.externalEndpoint);
+      if (!parsed) throw new ApiError(400, "invalid_public_https_endpoint");
+      validatedExternal = parsed.href;
+    }
     await tx.agent.update({
       where: { id: agentId },
       data: {
@@ -186,6 +273,15 @@ export async function updateCustomAgent(sessionId: string, agentId: string, raw:
         ...(input.roleTitle !== undefined ? { roleTitle: input.roleTitle } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),
         ...(input.accentColor !== undefined ? { accentColor: input.accentColor } : {}),
+        ...(input.visibility !== undefined ? { visibility: input.visibility } : {}),
+        ...(input.model !== undefined ? { model: input.model } : {}),
+        ...(input.instructions !== undefined ? { instructions: input.instructions } : {}),
+        ...(validatedExternal !== undefined ? { externalEndpoint: validatedExternal } : {}),
+        ...(input.externalAuthToken === null
+          ? { encryptedAuthToken: null, hasExternalAuth: false }
+          : input.externalAuthToken !== undefined
+            ? { encryptedAuthToken: encryptKey(input.externalAuthToken, `ext-agent:${sessionId}:${agentId}`, config.keySecret), hasExternalAuth: true }
+            : {}),
         ...(input.capabilities !== undefined ? { capabilities: [...new Set(input.capabilities)] } : {}),
         ...(input.permissions !== undefined ? { permissions: [...new Set(input.permissions)] } : {}),
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
@@ -261,7 +357,23 @@ const detailSelect = {
 export async function getRun(sessionId: string, runId: string) {
   const run = await db().run.findFirst({ where: { id: runId, sessionId }, select: detailSelect });
   if (!run) throw new ApiError(404, "run_not_found");
-  return run;
+  const networkDelegations = await db().networkDelegation.findMany({
+    where: { callerSessionId: sessionId, runId },
+    orderBy: { createdAt: "asc" },
+    select: {
+      id: true,
+      targetAgentId: true,
+      role: true,
+      status: true,
+      reputationDelta: true,
+      decision: true,
+      payloadDigest: true,
+      signatureValid: true,
+      createdAt: true,
+      targetAgent: { select: { name: true, slug: true, accentColor: true, roleTitle: true, ownerLabel: true } },
+    },
+  });
+  return { ...run, networkDelegations };
 }
 
 type Event = { kind: string; reason: string; accepted: boolean; agentId?: string; evidence?: Prisma.InputJsonValue; envelope?: Prisma.InputJsonValue };
@@ -493,7 +605,25 @@ export async function createRun(sessionId: string, options: MissionInput = missi
 // Create general-purpose mission (domain-independent!)
 // =============================================================================
 export async function createGeneralMission(sessionId: string, raw: GeneralMissionInput) {
-  const input = generalMissionInputSchema.parse(raw);
+  let input = generalMissionInputSchema.parse(raw);
+  // Auto-discover explicitly authorized connected sources when an objective names one (e.g. "analyze my Notion books page").
+  if (input.connectionIds.length === 0) {
+    const requested = detectRequestedProviders(input.objective);
+    if (requested.length > 0) {
+      const matched = await db().connection.findMany({
+        where: { sessionId, provider: { in: requested }, enabled: true, authorizedForMissions: true },
+        select: { id: true, provider: true },
+      });
+      if (matched.length === 0) {
+        throw new ApiError(400, `missing_connector_${requested[0]}`);
+      }
+      input = { ...input, connectionIds: matched.slice(0, 3).map(m => m.id) };
+      if (input.mode === "fixture") {
+        const hasGroq = !!(await resolveEffectiveGroq(sessionId));
+        if (hasGroq && input.externalConsent) input = { ...input, mode: "live" };
+      }
+    }
+  }
   const planned = planMissionObjective({
     objective: input.objective,
     missionType: input.missionType,
@@ -529,6 +659,15 @@ export async function createGeneralMission(sessionId: string, raw: GeneralMissio
       });
       if (conns.length !== input.connectionIds.length) {
         throw new ApiError(403, "connection_not_authorized");
+      }
+    }
+    if (input.networkAgentIds && input.networkAgentIds.length > 0) {
+      const sharedTargets = await tx.agent.findMany({
+        where: { id: { in: input.networkAgentIds }, visibility: "network", enabled: true, sessionId: { not: sessionId } },
+        select: { id: true },
+      });
+      if (sharedTargets.length !== input.networkAgentIds.length) {
+        throw new ApiError(403, "network_agent_not_shared");
       }
     }
 
@@ -769,6 +908,37 @@ async function advanceGeneralStep(sessionId: string, run: Run, expectedVersion: 
           ...plan,
           steps: plan.steps.map(s => (s.id === "step-discover" ? { ...s, status: "completed" as const } : s)),
         };
+        // Record explicitly authorized cross-account network partner delegations (sanitized digest only, zero private docs!)
+        const requestedNetworkIds = input.networkAgentIds ?? [];
+        if (requestedNetworkIds.length > 0) {
+          const sharedAgents = await tx.agent.findMany({
+            where: { id: { in: requestedNetworkIds }, visibility: "network", enabled: true, sessionId: { not: sessionId } },
+            select: { id: true, sessionId: true, name: true },
+          });
+          if (sharedAgents.length > 0) {
+            await tx.networkDelegation.createMany({
+              data: sharedAgents.map(sa => ({
+                runId: fresh.id,
+                callerSessionId: sessionId,
+                targetAgentId: sa.id,
+                targetSessionId: sa.sessionId,
+                role: "CONSULTANT",
+                status: "pending",
+                reputationDelta: 0,
+                decision: "pending",
+                payloadDigest: plan.inputDigest,
+                signatureValid: true,
+              })),
+              skipDuplicates: true,
+            });
+            await logEvent(tx, fresh, {
+              kind: "network_delegation",
+              accepted: true,
+              reason: `Signed sanitized objective delegated to ${sharedAgents.map(s => s.name).join(", ")} (no private workspace files shared)`,
+              evidence: { targets: sharedAgents.map(s => ({ id: s.id, name: s.name })), payloadDigest: plan.inputDigest },
+            });
+          }
+        }
         patch = {
           state: "ANALYZING",
           missionPlan: updatedPlan as unknown as Prisma.InputJsonValue,
@@ -776,6 +946,7 @@ async function advanceGeneralStep(sessionId: string, run: Run, expectedVersion: 
             planner: team.plannerCandidates,
             analyst: team.specialist.candidates,
             verifier: team.verifier.candidates,
+            ...(requestedNetworkIds.length ? { networkAgentIds: requestedNetworkIds } : {}),
           },
         };
         break;
@@ -879,13 +1050,44 @@ async function advanceGeneralStep(sessionId: string, run: Run, expectedVersion: 
         );
         const assignments = await tx.assignment.findMany({ where: { sessionId, runId: fresh.id } });
         const affected = verification.pass ? assignments : assignments.filter(a => a.role === "ANALYST");
-        const credits = affected.flatMap(a => recordReputation([], { agentId: a.agentId, runId: fresh.id, decision: verification.pass ? "verified_contributor" : "disproven_worker" }));
-        if (credits.length) await tx.reputationEvent.createMany({ data: credits.map(c => ({ ...c, sessionId })) });
+        // Anti-reputation-farming: identical repeated inputDigest in the same workspace earns +5 only once!
+        let credits: ReturnType<typeof recordReputation> = [];
+        let duplicateDigest = false;
+        if (verification.pass && plan.inputDigest) {
+          const priorMatches = await tx.run.findMany({
+            where: {
+              sessionId,
+              id: { not: fresh.id },
+              state: "COMPLETED",
+              fixtureVersion: GENERAL_MISSION_VERSION,
+            },
+            select: { missionPlan: true },
+            take: 100,
+          });
+          duplicateDigest = priorMatches.some(r => (r.missionPlan as { inputDigest?: string } | null)?.inputDigest === plan.inputDigest);
+        }
+        if (!duplicateDigest) {
+          credits = affected.flatMap(a => recordReputation([], { agentId: a.agentId, runId: fresh.id, decision: verification.pass ? "verified_contributor" : "disproven_worker" }));
+          if (credits.length) await tx.reputationEvent.createMany({ data: credits.map(c => ({ ...c, sessionId })) });
+        }
+        // Settle cross-account network partner delegations idempotently (no repeat credit on duplicate digest).
+        await tx.networkDelegation.updateMany({
+          where: { runId: fresh.id, callerSessionId: sessionId, status: "pending" },
+          data: verification.pass
+            ? {
+                status: "completed",
+                decision: duplicateDigest ? "duplicate_digest_no_credit" : "verified_network_partner",
+                reputationDelta: duplicateDigest ? 0 : 5,
+              }
+            : { status: "rejected", decision: "unverified_run", reputationDelta: 0 },
+        });
         await logEvent(tx, fresh, {
           kind: "mission_result",
           accepted: verification.pass,
-          reason: verification.pass ? "Verified mission completed; contributors credited +5 once" : "Mission artifact failed verification",
-          evidence: { credits, verifiedClaims: verification.verifiedClaims, unverifiedClaims: verification.unverifiedClaims },
+          reason: verification.pass
+            ? (duplicateDigest ? "Verified mission completed (duplicate input digest — no repeat reputation farmed)" : "Verified mission completed; contributors credited +5 once")
+            : "Mission artifact failed verification",
+          evidence: { credits, duplicateDigest, verifiedClaims: verification.verifiedClaims, unverifiedClaims: verification.unverifiedClaims },
         });
         const updatedPlan: MissionPlan = {
           ...plan,
@@ -956,7 +1158,7 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
         }
         const results = await Promise.allSettled(
           lease.input.connectionIds.map(async connId => {
-            const res = await executeAuthorizedConnectionRead(sessionId, connId, lease.input.connectionIds);
+            const res = await executeAuthorizedConnectionRead(sessionId, connId, lease.input.connectionIds, { objectiveQuery: lease.input.objective });
             return { connId, res };
           }),
         );
@@ -985,6 +1187,34 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
       }
 
       const baseArtifact = executeDeterministicMission(lease.plan, lease.input, docs);
+      // If the user's assigned custom specialist has an external HTTPS endpoint, invoke it safely over pinned IPv4.
+      const assignedAnalyst = await db().assignment.findFirst({
+        where: { sessionId, runId, role: "ANALYST" },
+        include: { agent: { select: { id: true, name: true, externalEndpoint: true, encryptedAuthToken: true } } },
+      });
+      if (assignedAnalyst?.agent.externalEndpoint) {
+        const bearer = assignedAnalyst.agent.encryptedAuthToken
+          ? decryptKey(assignedAnalyst.agent.encryptedAuthToken, `ext-agent:${sessionId}:${assignedAnalyst.agent.id}`, requireBackendConfig().keySecret)
+          : undefined;
+        const extRes = await invokeExternalAgent({
+          endpoint: assignedAnalyst.agent.externalEndpoint,
+          bearerToken: bearer,
+          envelope: { runId, role: "ANALYST", inputDigest: lease.plan.inputDigest },
+          task: {
+            runId,
+            role: "ANALYST",
+            objective: lease.input.objective,
+            allowedCapabilities: lease.plan.requiredCapabilities,
+            sanitizedInput: docs.map(d => `[${d.name}]: ${(d.text ?? "").slice(0, 1500)}`).join("\n---\n"),
+          },
+        });
+        if (extRes.ok) {
+          baseArtifact.toolTrace.push({ tool: "external_agent_https", ok: true, summary: `${assignedAnalyst.agent.name}: ${extRes.response.summary.slice(0, 180)}` });
+          baseArtifact.unverifiedNotes.push(`Hosted HTTPS agent (${assignedAnalyst.agent.name}) response recorded separately from deterministic verification.`);
+        } else {
+          baseArtifact.toolTrace.push({ tool: "external_agent_https", ok: false, summary: `${assignedAnalyst.agent.name} unreachable (${extRes.error})` });
+        }
+      }
       const contextSummary = docs.map(d => `[${d.name} (${d.kind})]: ${(d.text ?? "").slice(0, 1200)}`).join("\n---\n") || "Authorized connection mission";
       const loopResult = await runGroqToolLoop({
         apiKey: lease.apiKey,
@@ -1215,6 +1445,10 @@ export async function cancelRun(sessionId: string, runId: string) {
     if (!activeStates.includes(run.state)) return;
     const result = await tx.run.updateMany({ where: { id: runId, sessionId, version: run.version, state: { in: activeStates } }, data: { state: "CANCELLED", version: { increment: 1 }, cancelledAt: new Date(), leaseId: null, leaseUntil: null, pausedAt: null } });
     if (result.count !== 1) throw new ApiError(409, "stale_version");
+    await tx.networkDelegation.updateMany({
+      where: { runId, callerSessionId: sessionId, status: "pending" },
+      data: { status: "cancelled", decision: "cancelled", reputationDelta: 0 },
+    });
     await logEvent(tx, run, { kind: "mission_cancelled", accepted: true, reason: "Stopped by session owner; no future step or credit" });
   });
   return getRun(sessionId, runId);

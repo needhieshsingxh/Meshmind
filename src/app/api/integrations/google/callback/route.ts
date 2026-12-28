@@ -57,6 +57,7 @@ export async function GET(request: NextRequest) {
     if (!tokenRes.ok) return redirectBack("token_exchange_failed", provider);
     const tokenData = z.object({
       access_token: z.string().min(10),
+      refresh_token: z.string().min(10).optional(),
       scope: z.string().optional(),
       expires_in: z.number().optional(),
     }).safeParse(await tokenRes.json());
@@ -67,6 +68,9 @@ export async function GET(request: NextRequest) {
     }
 
     const connId = randomUUID();
+    const tokenExpiresAt = tokenData.data.expires_in
+      ? new Date(Date.now() + Math.max(60, tokenData.data.expires_in) * 1000)
+      : null;
     await db().connection.create({
       data: {
         id: connId,
@@ -83,6 +87,10 @@ export async function GET(request: NextRequest) {
         authType: "bearer",
         encryptedToken: encryptKey(tokenData.data.access_token, `conn:${session.id}:${connId}`, keySecret),
         hasToken: true,
+        ...(tokenData.data.refresh_token
+          ? { encryptedRefreshToken: encryptKey(tokenData.data.refresh_token, `conn-ref:${session.id}:${connId}`, keySecret) }
+          : {}),
+        ...(tokenExpiresAt ? { tokenExpiresAt } : {}),
         permissions: ["read"],
         enabled: true,
         authorizedForMissions: false,

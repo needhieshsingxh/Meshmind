@@ -45,6 +45,8 @@ model DemoSession {
   savedMissions       SavedMission[]
   oauthStates         OAuthState[]
   apiKeys             ApiKey[]
+  delegationsSent     NetworkDelegation[]  @relation("DelegationCaller")
+  delegationsReceived NetworkDelegation[]  @relation("DelegationTarget")
 
   @@index([expiresAt])
   @@schema("meshmind")
@@ -95,7 +97,6 @@ model ApiKey {
   @@index([sessionId, createdAt])
   @@schema("meshmind")
 }
-
 model IntegrationEvent {
   id        String      @id @default(uuid()) @db.Uuid
   sessionId String      @db.Uuid
@@ -107,7 +108,6 @@ model IntegrationEvent {
   @@index([sessionId, createdAt])
   @@schema("meshmind")
 }
-
 model Connection {
   id                    String               @id @default(uuid()) @db.Uuid
   sessionId             String               @db.Uuid
@@ -120,6 +120,8 @@ model Connection {
   authHeaderName        String?              @db.VarChar(64)
   encryptedToken        String?
   hasToken              Boolean              @default(false)
+  encryptedRefreshToken String?
+  tokenExpiresAt        DateTime?            @db.Timestamptz(3)
   encryptedHeaders      String?
   hasHeaders            Boolean              @default(false)
   queryParams           Json?
@@ -139,7 +141,6 @@ model Connection {
   @@index([sessionId, createdAt])
   @@schema("meshmind")
 }
-
 model ConnectionActivity {
   id           String      @id @default(uuid()) @db.Uuid
   sessionId    String      @db.Uuid
@@ -156,7 +157,6 @@ model ConnectionActivity {
   @@index([sessionId, createdAt])
   @@schema("meshmind")
 }
-
 model UserProviderKey {
   sessionId     String      @id @db.Uuid
   provider      String      @default("groq") @db.VarChar(16)
@@ -228,16 +228,24 @@ model Agent {
   isCustom        Boolean           @default(false)
   capabilities    String[]
   permissions     String[]
-  enabled         Boolean           @default(true)
-  publicKey       String
-  encryptedKey    String
-  session         DemoSession       @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  assignments     Assignment[]
-  events          ActionEvent[]
-  nonces          ConsumedNonce[]
-  reputation      ReputationEvent[]
-  reviewsAuthored Review[]          @relation("ReviewAuthor")
-  reviewsReceived Review[]          @relation("ReviewTarget")
+  enabled            Boolean             @default(true)
+  visibility         String              @default("private") @db.VarChar(12)
+  model              String?             @db.VarChar(64)
+  instructions       String?             @db.VarChar(1000)
+  externalEndpoint   String?             @db.VarChar(700)
+  encryptedAuthToken String?
+  hasExternalAuth    Boolean             @default(false)
+  createdAt          DateTime            @default(now()) @db.Timestamptz(3)
+  publicKey          String
+  encryptedKey       String
+  session            DemoSession         @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  assignments        Assignment[]
+  events             ActionEvent[]
+  nonces             ConsumedNonce[]
+  reputation         ReputationEvent[]
+  reviewsAuthored    Review[]            @relation("ReviewAuthor")
+  reviewsReceived    Review[]            @relation("ReviewTarget")
+  networkDelegations NetworkDelegation[]
 
   @@unique([sessionId, id])
   @@unique([sessionId, slug])
@@ -289,7 +297,6 @@ model Run {
   @@index([sessionId, createdAt])
   @@schema("meshmind")
 }
-
 model Assignment {
   sessionId String    @db.Uuid
   runId     String    @db.Uuid
@@ -375,5 +382,28 @@ model Review {
   @@index([sessionId, authorId])
   @@index([sessionId, targetId])
   @@index([sessionId, runId])
+  @@schema("meshmind")
+}
+
+model NetworkDelegation {
+  id              String      @id @default(uuid()) @db.Uuid
+  runId           String      @db.Uuid
+  callerSessionId String      @db.Uuid
+  targetAgentId   String      @db.Uuid
+  targetSessionId String      @db.Uuid
+  role            String      @db.VarChar(16)
+  status          String      @db.VarChar(16)
+  reputationDelta Int         @default(0)
+  decision        String      @db.VarChar(32)
+  payloadDigest   String      @db.Char(64)
+  signatureValid  Boolean     @default(false)
+  createdAt       DateTime    @default(now()) @db.Timestamptz(3)
+  callerSession   DemoSession @relation("DelegationCaller", fields: [callerSessionId], references: [id], onDelete: Cascade)
+  targetSession   DemoSession @relation("DelegationTarget", fields: [targetSessionId], references: [id], onDelete: Cascade)
+  targetAgent     Agent       @relation(fields: [targetAgentId], references: [id], onDelete: Cascade)
+
+  @@unique([runId, targetAgentId])
+  @@index([targetAgentId, createdAt])
+  @@index([callerSessionId, createdAt])
   @@schema("meshmind")
 }

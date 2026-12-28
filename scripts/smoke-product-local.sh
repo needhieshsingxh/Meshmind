@@ -49,6 +49,7 @@ npm run test:integrations
 node --import tsx scripts/smoke-product.ts
 node --import tsx scripts/smoke-general.ts
 node --import tsx scripts/smoke-connectors.ts
+node --import tsx scripts/smoke-network.ts
 kill "$APPPID" 2>/dev/null || true
 wait "$APPPID" 2>/dev/null || true
 APPPID=''

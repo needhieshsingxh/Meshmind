@@ -291,13 +291,82 @@ function extractNotionPlainText(blocksJson: unknown): string {
   const lines: string[] = [];
   for (const block of results) {
     const type = typeof block.type === "string" ? block.type : "";
-    const content = block[type] as { rich_text?: Array<{ plain_text?: string }> } | undefined;
+    const content = block[type] as { rich_text?: Array<{ plain_text?: string }>; checked?: boolean } | undefined;
     const text = Array.isArray(content?.rich_text)
-      ? content!.rich_text.map(r => r.plain_text ?? "").join("")
+      ? content.rich_text.map(r => r.plain_text ?? "").join("")
       : "";
-    if (text.trim()) lines.push(text.trim());
+    if (text.trim()) {
+      const prefix = type === "to_do" ? (content?.checked ? "[x] " : "[ ] ")
+        : type === "bulleted_list_item" || type === "numbered_list_item" ? "- "
+        : type.startsWith("heading_") ? "## "
+        : "";
+      lines.push(prefix + text.trim());
+    }
   }
   return lines.join("\n");
+}
+
+const QUERY_STOPWORDS = new Set([
+  "the", "and", "for", "with", "that", "this", "from", "into", "about", "your", "have", "what", "which",
+  "analyze", "analyse", "summarize", "summary", "read", "find", "fetch", "get", "show", "check", "review",
+  "compare", "extract", "research", "connected", "authorized", "please", "help", "tell", "list", "page",
+  "pages", "notion", "google", "drive", "gmail", "email", "emails", "github", "repo", "repos", "slack",
+  "channel", "messages", "file", "files", "doc", "docs", "document", "using", "based", "data",
+]);
+
+export function extractObjectiveKeywords(objective?: string): string {
+  if (!objective) return "";
+  const tokens = objective
+    .toLowerCase()
+    .replace(/[^a-z0-9\s-]/g, " ")
+    .split(/\s+/)
+    .filter(w => w.length >= 3 && !QUERY_STOPWORDS.has(w));
+  return [...new Set(tokens)].slice(0, 3).join(" ");
+}
+
+async function refreshGoogleTokenIfExpired(
+  sessionId: string,
+  conn: { id: string; provider: string; encryptedToken: string | null; encryptedRefreshToken: string | null; tokenExpiresAt: Date | null },
+): Promise<string | undefined> {
+  if (!conn.encryptedToken) return undefined;
+  const current = decryptConnToken(sessionId, conn.id, conn.encryptedToken);
+  if (!["google_drive", "gmail"].includes(conn.provider)) return current;
+  if (!conn.tokenExpiresAt || conn.tokenExpiresAt.getTime() > Date.now() + 60_000) return current;
+  if (!conn.encryptedRefreshToken) return current;
+  const clientId = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
+  const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
+  if (!clientId || !clientSecret) return current;
+  try {
+    const keySecret = requireBackendConfig().keySecret;
+    const refreshToken = decryptKey(conn.encryptedRefreshToken, `conn-ref:${sessionId}:${conn.id}`, keySecret);
+    const res = await fetch("https://oauth2.googleapis.com/token", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        refresh_token: refreshToken,
+        grant_type: "refresh_token",
+      }),
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(8_000),
+    });
+    if (!res.ok) return current;
+    const parsed = z.object({ access_token: z.string().min(10), expires_in: z.number().optional() }).safeParse(await res.json());
+    if (!parsed.success) return current;
+    const nextExpiry = parsed.data.expires_in ? new Date(Date.now() + Math.max(60, parsed.data.expires_in) * 1000) : null;
+    await db().connection.update({
+      where: { id: conn.id },
+      data: {
+        encryptedToken: encryptKey(parsed.data.access_token, `conn:${sessionId}:${conn.id}`, keySecret),
+        ...(nextExpiry ? { tokenExpiresAt: nextExpiry } : {}),
+      },
+    });
+    return parsed.data.access_token;
+  } catch {
+    return current;
+  }
 }
 
 async function pinnedJsonRequest(
@@ -322,7 +391,9 @@ async function executeProviderCall(
   queryParams: unknown,
   selectedResources: string[],
   mode: "test" | "mission",
+  objectiveQuery?: string,
 ): Promise<{ status: string; metadata: Prisma.InputJsonValue; text: string; items?: { id: string; label: string; detail?: string }[] }> {
+  const kw = extractObjectiveKeywords(objectiveQuery);
   if (provider === "github") {
     if (!auth.bearerToken) throw new ApiError(400, "token_required");
     const ghHeaders = {
@@ -346,8 +417,16 @@ async function executeProviderCall(
 
     const parts: string[] = [`GitHub Repositories (${items.length}):`, ...repos.map(r => `- ${r.full_name}: ${r.description ?? "No description"} (stars: ${r.stargazers_count ?? 0}, open issues: ${r.open_issues_count ?? 0})`)];
 
-    if (mode === "mission" && selectedResources.length > 0) {
-      for (const repo of selectedResources.slice(0, 3)) {
+    let targetRepos = selectedResources;
+    if (mode === "mission" && targetRepos.length === 0 && items.length > 0) {
+      const kwTokens = kw.split(/\s+/).filter(Boolean);
+      const matched = kwTokens.length
+        ? repos.filter(r => kwTokens.some(t => `${r.full_name ?? ""} ${r.description ?? ""}`.toLowerCase().includes(t)))
+        : [];
+      targetRepos = (matched.length ? matched : repos).slice(0, 2).map(r => String(r.full_name)).filter(Boolean);
+    }
+    if (mode === "mission" && targetRepos.length > 0) {
+      for (const repo of targetRepos.slice(0, 3)) {
         if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) continue;
         const readmeRes = await pinnedJsonRequest("https://api.github.com", `/repos/${repo}/readme`, {
           bearerToken: auth.bearerToken,
@@ -389,31 +468,43 @@ async function executeProviderCall(
       "Notion-Version": "2022-06-28",
       ...auth.extraHeaders,
     };
+    const searchBody: Record<string, unknown> = { page_size: 10 };
+    if (mode === "mission" && kw) searchBody.query = kw;
     const searchRes = await pinnedJsonRequest("https://api.notion.com", "/v1/search", {
       method: "POST",
       bearerToken: auth.bearerToken,
       headers: notionHeaders,
-      body: JSON.stringify({ page_size: 10 }),
+      body: JSON.stringify(searchBody),
     });
     if (!searchRes.ok) throw new ApiError(502, searchRes.status === 401 || searchRes.status === 403 ? "remote_auth_rejected" : "remote_http_error");
-    const searchData = await searchRes.json() as { results?: Array<{ id?: string; object?: string; properties?: Record<string, { title?: Array<{ plain_text?: string }> }> }> };
+    const searchData = await searchRes.json() as { results?: Array<{ id?: string; object?: string; url?: string; properties?: Record<string, { title?: Array<{ plain_text?: string }> }> }> };
     const results = Array.isArray(searchData.results) ? searchData.results.slice(0, 10) : [];
     const items = results.filter(r => r.id).map(r => {
       const titleProp = r.properties ? Object.values(r.properties).find(p => Array.isArray(p?.title)) : undefined;
       const title = titleProp?.title?.map(t => t.plain_text ?? "").join("").trim() || r.object || "Notion item";
-      return { id: String(r.id), label: title, detail: r.object ?? "page" };
+      return { id: String(r.id), label: title, detail: r.object ?? "page", ...(r.url ? { url: r.url } : {}) };
     });
     const parts: string[] = [`Notion Shared Items (${items.length}):`, ...items.map(i => `- ${i.label} (${i.id})`)];
-    if (mode === "mission" && selectedResources.length > 0) {
-      for (const pageId of selectedResources.slice(0, 3)) {
+    // Auto-select matching authorized pages during missions even when the user didn't pre-pin IDs.
+    let targetIds = selectedResources;
+    if (mode === "mission" && targetIds.length === 0 && items.length > 0) {
+      const kwTokens = kw.split(/\s+/).filter(Boolean);
+      const matched = kwTokens.length
+        ? items.filter(i => kwTokens.some(t => i.label.toLowerCase().includes(t)))
+        : [];
+      targetIds = (matched.length ? matched : items).slice(0, 3).map(i => i.id);
+    }
+    if (mode === "mission" && targetIds.length > 0) {
+      for (const pageId of targetIds.slice(0, 3)) {
         if (!/^[A-Za-z0-9-]{8,64}$/.test(pageId)) continue;
-        const blkRes = await pinnedJsonRequest("https://api.notion.com", `/v1/blocks/${pageId}/children?page_size=50`, {
+        const pageMeta = items.find(i => i.id === pageId);
+        const blkRes = await pinnedJsonRequest("https://api.notion.com", `/v1/blocks/${pageId}/children?page_size=100`, {
           bearerToken: auth.bearerToken,
           headers: notionHeaders,
         });
         if (blkRes.ok) {
           const pageText = extractNotionPlainText(await blkRes.json());
-          if (pageText) parts.push(`\n## Notion Page ${pageId}\n${sanitizeText(pageText, 6000).text}`);
+          if (pageText) parts.push(`\n## Notion Page: ${pageMeta?.label ?? pageId} (${pageId})\n${sanitizeText(pageText, 8000).text}`);
         }
       }
     }
@@ -469,7 +560,11 @@ async function executeProviderCall(
 
   if (provider === "google_drive") {
     if (!auth.bearerToken) throw new ApiError(400, "token_required");
-    const listRes = await pinnedJsonRequest("https://www.googleapis.com", "/drive/v3/files?pageSize=20&fields=files(id,name,mimeType,modifiedTime)", {
+    const safeKw = kw.replace(/'/g, "").trim();
+    const drivePath = mode === "mission" && safeKw
+      ? `/drive/v3/files?pageSize=20&q=${encodeURIComponent(`name contains '${safeKw.split(" ")[0]}' and trashed = false`)}&fields=files(id,name,mimeType,modifiedTime)`
+      : "/drive/v3/files?pageSize=20&fields=files(id,name,mimeType,modifiedTime)";
+    const listRes = await pinnedJsonRequest("https://www.googleapis.com", drivePath, {
       bearerToken: auth.bearerToken,
       headers: auth.extraHeaders,
     });
@@ -482,8 +577,12 @@ async function executeProviderCall(
       detail: String(f.mimeType ?? "file"),
     }));
     const parts: string[] = [`Google Drive Files (${items.length}):`, ...items.map(f => `- ${f.label} (${f.id}) [${f.detail}]`)];
-    if (mode === "mission" && selectedResources.length > 0) {
-      for (const fileId of selectedResources.slice(0, 3)) {
+    let targetFileIds = selectedResources;
+    if (mode === "mission" && targetFileIds.length === 0 && items.length > 0) {
+      targetFileIds = items.slice(0, 3).map(f => f.id);
+    }
+    if (mode === "mission" && targetFileIds.length > 0) {
+      for (const fileId of targetFileIds.slice(0, 3)) {
         if (!/^[A-Za-z0-9_-]{8,120}$/.test(fileId)) continue;
         const meta = files.find(f => f.id === fileId);
         const path = meta?.mimeType === "application/vnd.google-apps.document"
@@ -510,7 +609,10 @@ async function executeProviderCall(
 
   if (provider === "gmail") {
     if (!auth.bearerToken) throw new ApiError(400, "token_required");
-    const listRes = await pinnedJsonRequest("https://gmail.googleapis.com", "/gmail/v1/users/me/messages?maxResults=10", {
+    const gmailPath = mode === "mission" && kw
+      ? `/gmail/v1/users/me/messages?maxResults=10&q=${encodeURIComponent(kw)}`
+      : "/gmail/v1/users/me/messages?maxResults=10";
+    const listRes = await pinnedJsonRequest("https://gmail.googleapis.com", gmailPath, {
       bearerToken: auth.bearerToken,
       headers: auth.extraHeaders,
     });
@@ -692,6 +794,8 @@ export async function updateConnection(sessionId: string, id: string, input: z.i
   if (input.disconnect) {
     data.encryptedToken = null;
     data.hasToken = false;
+    data.encryptedRefreshToken = null;
+    data.tokenExpiresAt = null;
     data.encryptedHeaders = null;
     data.hasHeaders = false;
     data.enabled = false;
@@ -791,7 +895,7 @@ export async function executeAuthorizedConnectionRead(
   sessionId: string,
   connectionId: string,
   authorizedIds: readonly string[],
-  options?: { toolName?: string; toolArgs?: Record<string, unknown>; resourceUri?: string },
+  options?: { toolName?: string; toolArgs?: Record<string, unknown>; resourceUri?: string; objectiveQuery?: string },
 ): Promise<{ sourceName: string; kind: "api" | "mcp"; provider: ConnectorProviderId; text: string }> {
   if (!authorizedIds.includes(connectionId)) {
     await logActivity(sessionId, connectionId, "policy", "mission_read", connectionId, "denied", "Connection not authorized for this mission");
@@ -810,7 +914,9 @@ export async function executeAuthorizedConnectionRead(
   const url = publicEndpoint(conn.url);
   if (!url) throw new ApiError(400, "invalid_public_https_endpoint");
   await reserveConnection(sessionId);
-  const auth = buildRestAuthHeaders(sessionId, conn);
+  const refreshedToken = await refreshGoogleTokenIfExpired(sessionId, conn);
+  const rawAuth = buildRestAuthHeaders(sessionId, conn);
+  const auth = refreshedToken ? { ...rawAuth, bearerToken: refreshedToken } : rawAuth;
   const selected = Array.isArray(conn.selectedResources)
     ? conn.selectedResources.filter((x): x is string => typeof x === "string")
     : [];
@@ -819,7 +925,7 @@ export async function executeAuthorizedConnectionRead(
   try {
     if (conn.kind === "api") {
       if (!conn.permissions.includes("read")) throw new ApiError(403, "connection_permission_denied");
-      const result = await executeProviderCall(providerId, url, auth, conn.queryParams, selected, "mission");
+      const result = await executeProviderCall(providerId, url, auth, conn.queryParams, selected, "mission", options?.objectiveQuery);
       await logActivity(sessionId, conn.id, providerId, "mission_read", url.hostname, "success", `Read ${result.text.length} chars`);
       return { sourceName: conn.name, kind: "api", provider: providerId, text: result.text };
     }

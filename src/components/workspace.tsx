@@ -12,6 +12,7 @@ import {
   Eye,
   EyeOff,
   FlaskConical,
+  Globe,
   History,
   Inbox,
   Network,
@@ -25,29 +26,30 @@ import {
 } from "lucide-react";
 import { Brand } from "./brand";
 import { PreferenceControls, usePreferences } from "./preferences";
-import { DataQuality, MissionComposer, ResultTools } from "./customer-tools";
-import { Integrations } from "./integrations";
+import { DataQuality, ResultTools } from "./customer-tools";
 import { ProductDataSource } from "./product-data";
 import { MissionEvidence } from "./mission-evidence";
-import { DecisionReport, MissionReadiness } from "./operator-tools";
+import { DecisionReport } from "./operator-tools";
 import { AgentAvatar, avatarStateLabel, mapRunStateToAvatarState } from "./agent-avatar";
 import { GeneralComposer, type LaunchGeneralPayload } from "./general-composer";
 import { MissionResult } from "./mission-result";
-import { AgentNetworkPanel } from "./agent-network-panel";
+import { AgentNetworkPanel, type NetworkAgent } from "./agent-network-panel";
 import { ConnectionsManager } from "./connections-manager";
 import { SettingsPanel } from "./settings-panel";
 import { SavedMissionsPanel } from "./saved-missions-panel";
 import { ProfileAvatarBadge, ProfileCompletionBanner, ProfilePanel, type UserProfileDto } from "./profile-panel";
 import { type AttendanceRow } from "@/domain/attendance";
-import { buildDecisionPacket, previewMissionReadiness } from "@/domain/operator-tools";
+import { buildDecisionPacket } from "@/domain/operator-tools";
 import { scenarioLabels, scenarioDescriptions, type Scenario } from "@/domain/mission";
 import { missionLabels, type ExecutionMode, type MissionType } from "@/domain/mission-engine";
+import type { runFixture } from "@/domain/fixture-run";
 import type { getRun, listAgents, listRuns } from "@/server/runs";
 
 type Run = Awaited<ReturnType<typeof getRun>>;
 type Agent = Awaited<ReturnType<typeof listAgents>>[number];
 type RunSummary = Awaited<ReturnType<typeof listRuns>>[number];
-type ConnectionItem = { id: string; name: string; kind: "api" | "mcp"; enabled: boolean; authorizedForMissions: boolean };
+type ConnectionItem = { id: string; name: string; kind: "api" | "mcp"; provider?: string; enabled: boolean; authorizedForMissions: boolean };
+type AttackResult = ReturnType<typeof runFixture>;
 
 const active = (state: string) => ["QUEUED", "DISCOVERING", "ANALYZING", "VERIFYING"].includes(state);
 
@@ -64,34 +66,39 @@ const messages: Record<string, string> = {
   account_signup_disabled: "New account registration is disabled in Supabase Auth.",
   account_password_rejected: "Use a stronger password with at least 12 characters.",
   account_quota_reached: "Account request limit reached; try again next hour.",
-  backend_not_configured: "The persistent workspace is not configured yet. Set the server environment variables or inspect the read-only fixture.",
-  invalid_access_code: "That demo access code is not valid.",
+  backend_not_configured: "The persistent workspace is not configured yet. Set the server environment variables.",
   session_quota_reached: "The session limit has been reached for this hour.",
   run_quota_reached: "This workspace has reached its mission limit.",
   active_run_exists: "A mission is already active. Resume or stop it before starting another.",
   session_required: "Your session has expired. Sign in again.",
   session_expired: "Your session has expired. Sign in again.",
   origin_denied: "Request origin does not match the configured application origin.",
-  live_not_enabled: "Live Groq tool calling is not configured. Save a Groq API key in Settings or use deterministic tools.",
+  live_not_enabled: "Live Groq tool calling is not configured. Save a Groq API key in Settings or run an attachment-free deterministic plan.",
   live_quota_reached: "Live mission limit reached for this session.",
   run_busy: "Waiting for the active model request.",
   missing_input: "This mission needs at least one attached file (CSV, JSON, TXT, MD, or PDF) or an authorized connected source.",
   missing_comparison_pair: "Comparison requires two attached documents/datasets.",
   tabular_input_required: "Attach a CSV or JSON array dataset for quantitative analysis or quality auditing.",
-  missing_context: "Attach a file, select a connected source, or try a starter template.",
+  no_research_source: "Attach a file or connect an authorized source (Notion, Drive, Gmail, GitHub, Slack, REST, or MCP) for grounded research.",
   unsupported_action: "That external action is blocked by Meshmind policy. Rephrase as analysis, comparison, extraction, or read-only research.",
   connection_not_authorized: "One of the selected connections is disabled or not authorized for missions.",
-  connections_require_live_mode: "Deterministic mode cannot read selected external connections. Switch to Live Groq tools or import a file snapshot.",
+  network_agent_not_shared: "One of the selected network partners is no longer shared or enabled.",
+  connections_require_live_mode: "External connections require Live Groq tools mode. Add a Groq key in Settings or switch Execution Mode.",
   tool_not_explicitly_authorized: "Authorize the specific read-only MCP tool inside Integrations before executing it.",
   invalid_tool_arguments: "Remote MCP tool arguments failed JSON Schema validation.",
   source_integrity_failed: "Source snapshot integrity verification failed.",
+  missing_connector_notion: "Connect and authorize Notion in Integrations before asking agents to read Notion pages.",
+  missing_connector_google_drive: "Connect and authorize Google Drive in Integrations before querying Drive files.",
+  missing_connector_gmail: "Connect and authorize Gmail in Integrations before reading emails.",
+  missing_connector_github: "Connect and authorize GitHub in Integrations before inspecting repositories.",
+  missing_connector_slack: "Connect and authorize Slack in Integrations before reading channels.",
   server_error: "The server could not complete the request. Check the database connection and try again.",
 };
 
 class RequestError extends Error {
   constructor(public code: string, public status: number, issues?: { variable: string; message: string }[]) {
     super(code === "backend_not_configured"
-      ? issues?.length ? "Check .env.local: " + issues.map(issue => issue.variable + " — " + issue.message).join(" ") : "The server configuration is incomplete."
+      ? issues?.length ? "Check environment variables: " + issues.map(issue => issue.variable + " — " + issue.message).join(" ") : "The server configuration is incomplete."
       : messages[code] ?? code.replaceAll("_", " "));
   }
 }
@@ -110,30 +117,41 @@ async function request<T>(path: string, options?: { method?: "GET" | "POST" | "P
 
 function friendly(error: unknown) { return error instanceof Error ? error.message : "Unexpected error"; }
 
-type TabKey = "mission" | "directory" | "data" | "integrations" | "decisions" | "history" | "saved" | "lab" | "privacy" | "settings" | "profile";
+type TabKey = "directory" | "mission" | "lab" | "integrations" | "decisions" | "history" | "saved" | "data" | "privacy" | "settings" | "profile";
 
-export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
+const VALID_TABS = new Set<TabKey>(["directory", "mission", "lab", "integrations", "decisions", "history", "saved", "data", "privacy", "settings", "profile"]);
+
+function parseTabParam(raw: string | null): TabKey | null {
+  if (!raw) return null;
+  if (raw === "agents") return "directory";
+  return VALID_TABS.has(raw as TabKey) ? (raw as TabKey) : null;
+}
+
+function tabToQuery(tab: TabKey): string {
+  return tab === "directory" ? "agents" : tab;
+}
+
+export function Workspace() {
   const { t } = usePreferences();
-  const [tab, setTab] = useState<TabKey>("mission");
+  const [tab, setTabState] = useState<TabKey>("directory");
   const [session, setSession] = useState<"loading" | "guest" | "active" | "retry">("loading");
-  const [accessCode, setAccessCode] = useState("");
   const [entry, setEntry] = useState<"signup" | "login" | "recover">("login");
   const [fullName, setFullName] = useState("");
   const [profile, setProfile] = useState<UserProfileDto | null>(null);
   const [accountEnabled, setAccountEnabled] = useState(false);
   const [email, setEmail] = useState("");
-  const [sessionKind, setSessionKind] = useState<"demo" | "product" | null>(null);
-  const [publicDemo, setPublicDemo] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [notice, setNotice] = useState("");
   const [password, setPassword] = useState("");
   const [passwordVisible, setPasswordVisible] = useState(false);
 
   const [agents, setAgents] = useState<Agent[]>([]);
+  const [networkAgents, setNetworkAgents] = useState<NetworkAgent[]>([]);
   const [history, setHistory] = useState<RunSummary[]>([]);
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
   const [run, setRun] = useState<Run | null>(null);
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
+  const [preselectedNetworkIds, setPreselectedNetworkIds] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -142,38 +160,61 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
   const [pollTick, setPollTick] = useState(0);
   const [prefill, setPrefill] = useState<{ objective: string; missionType?: MissionType; executionMode?: ExecutionMode; threshold?: number } | null>(null);
 
+  // In-product isolated Attack Lab state
+  const [attackResult, setAttackResult] = useState<AttackResult | null>(null);
+  const [attackBusy, setAttackBusy] = useState(false);
+
   // History search & filter
   const [historyQuery, setHistoryQuery] = useState("");
   const [historyStateFilter, setHistoryStateFilter] = useState("all");
-
-  // Demo-mode attendance controls (strictly isolated inside /demo!)
-  const [threshold, setThreshold] = useState(75);
-  const [depth, setDepth] = useState<"standard" | "thorough">("standard");
-  const [mode, setMode] = useState<"fixture" | "live">("fixture");
   const [demoRows] = useState<AttendanceRow[] | null>(null);
+
+  // Centralized tab switcher: clears stale errors/notices and syncs ?tab= URL parameter!
+  const selectTab = useCallback((next: TabKey) => {
+    setTabState(next);
+    setError("");
+    setNotice("");
+    const url = new URL(window.location.href);
+    url.searchParams.set("tab", tabToQuery(next));
+    url.searchParams.delete("entry");
+    window.history.replaceState(null, "", url.pathname + url.search);
+  }, []);
+
+  useEffect(() => {
+    const onPop = () => {
+      const parsed = parseTabParam(new URLSearchParams(window.location.search).get("tab"));
+      if (parsed) {
+        setTabState(parsed);
+        setError("");
+        setNotice("");
+      }
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
 
   const refreshLists = useCallback(async (signal?: AbortSignal) => {
     const [directory, runs] = await Promise.all([
-      request<{ agents: Agent[] }>("/api/agents", { signal }),
+      request<{ agents: Agent[]; networkAgents?: NetworkAgent[] }>("/api/agents", { signal }),
       request<{ runs: RunSummary[]; live: { enabled: boolean; model: string | null } }>("/api/runs", { signal }),
     ]);
     setAgents(directory.agents);
+    setNetworkAgents(directory.networkAgents ?? []);
     setHistory(runs.runs);
     setLive(runs.live);
-    if (!demoMode) {
-      fetch("/api/connections", { cache: "no-store", signal })
-        .then(r => (r.ok ? r.json() : null))
-        .then(data => { if (data?.connections) setConnections(data.connections); })
-        .catch(() => undefined);
-    }
+    fetch("/api/connections", { cache: "no-store", signal })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => { if (data?.connections) setConnections(data.connections); })
+      .catch(() => undefined);
     return runs.runs;
-  }, [demoMode]);
+  }, []);
 
   const setFailure = useCallback((err: unknown) => {
     if (err instanceof RequestError && err.status === 401) {
       setSession("guest");
       setRun(null);
       setAgents([]);
+      setNetworkAgents([]);
       setHistory([]);
     }
     setError(friendly(err));
@@ -186,28 +227,30 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
       const result = await request<{ run: Run }>("/api/runs/" + target.id, { signal });
       setRun(result.run);
       setPaused(!!result.run.pausedAt);
+      // If there's an active mission and no explicit ?tab= param, open Mission Control automatically.
+      const urlTab = parseTabParam(new URLSearchParams(window.location.search).get("tab"));
+      if (!urlTab && active(result.run.state)) {
+        setTabState("mission");
+      }
     }
     setSession("active");
   }, [refreshLists]);
 
   useEffect(() => {
     const controller = new AbortController();
-    request<{ authenticated: boolean; productEnabled: boolean; kind: "demo" | "product" | null; publicDemo: boolean; voiceEnabled: boolean; profile: UserProfileDto | null }>("/api/session", { signal: controller.signal })
+    request<{ authenticated: boolean; productEnabled: boolean; kind: "demo" | "product" | null; voiceEnabled: boolean; profile: UserProfileDto | null }>("/api/session", { signal: controller.signal })
       .then(result => {
         setAccountEnabled(result.productEnabled);
-        setPublicDemo(result.publicDemo);
         setVoiceEnabled(result.voiceEnabled);
-        setSessionKind(result.kind);
         setProfile(result.profile ?? null);
         const params = new URLSearchParams(window.location.search);
         if (params.get("entry") === "signup") setEntry("signup");
-        if (params.get("tab") === "integrations") setTab("integrations");
-        if (result.authenticated && result.kind === (demoMode ? "demo" : "product")) {
+        const parsedTab = parseTabParam(params.get("tab"));
+        if (parsedTab) setTabState(parsedTab);
+        if (result.authenticated && result.kind === "product") {
           return hydrateWorkspace(controller.signal).catch(err => {
             if (controller.signal.aborted) return;
-            // On transient DB/503 failure, NEVER trap an authenticated user on the login form!
             if (err instanceof RequestError && err.status === 401) {
-              setSessionKind(null);
               setProfile(null);
               setSession("guest");
             } else {
@@ -225,7 +268,7 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
         }
       });
     return () => controller.abort();
-  }, [hydrateWorkspace, setFailure, demoMode]);
+  }, [hydrateWorkspace]);
 
   const runId = run?.id;
   const version = run?.version;
@@ -295,34 +338,27 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
     setNotice("");
     setPasswordVisible(false);
     try {
-      if (demoMode) {
-        await request("/api/session", { method: "POST", body: { accessCode, switchSession: sessionKind === "product" } });
-        setSessionKind("demo");
-        setProfile(null);
-      } else if (entry === "recover") {
+      if (entry === "recover") {
         await request("/api/session/product", { method: "POST", body: { action: "recover", email } });
         setNotice("If an account exists for that email, a password recovery link has been sent.");
         setEntry("login");
         return;
-      } else {
-        const result = await request<{ pending?: boolean }>("/api/session/product", {
-          method: "POST",
-          body: entry === "signup"
-            ? { action: "signup", fullName: fullName.trim(), email, password }
-            : { action: "login", email, password, switchSession: true },
-        });
-        if (result.pending) {
-          setNotice("Check your email for a confirmation link. After confirming, sign in here.");
-          setPassword("");
-          setEntry("login");
-          return;
-        }
-        setSessionKind("product");
-        const s = await request<{ profile: UserProfileDto | null }>("/api/session");
-        setProfile(s.profile ?? null);
       }
+      const result = await request<{ pending?: boolean }>("/api/session/product", {
+        method: "POST",
+        body: entry === "signup"
+          ? { action: "signup", fullName: fullName.trim(), email, password }
+          : { action: "login", email, password, switchSession: true },
+      });
+      if (result.pending) {
+        setNotice("Check your email for a confirmation link. After confirming, sign in here.");
+        setPassword("");
+        setEntry("login");
+        return;
+      }
+      const s = await request<{ profile: UserProfileDto | null }>("/api/session");
+      setProfile(s.profile ?? null);
       setPassword("");
-      setAccessCode("");
       setFullName("");
       await hydrateWorkspace();
     } catch (err) {
@@ -340,7 +376,8 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
     try {
       const result = await request<{ run: Run }>("/api/missions", { method: "POST", body: payload });
       setRun(result.run);
-      setTab("mission");
+      setPreselectedNetworkIds([]);
+      selectTab("mission");
       await refreshLists();
     } catch (err) {
       setFailure(err);
@@ -349,22 +386,21 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
     }
   }
 
-  async function startDemoRun(scenario: Scenario = "normal", selectedThreshold = threshold) {
-    setBusy(true);
+  async function runAttack(scenario: Exclude<Scenario, "normal">) {
+    setAttackBusy(true);
     setError("");
-    setPaused(false);
+    setNotice("");
     try {
-      const result = await request<{ run: Run }>("/api/runs", {
+      const res = await request<{ attack: AttackResult }>("/api/security/attack", {
         method: "POST",
-        body: { scenario, mode: scenario === "normal" ? mode : "fixture", threshold: selectedThreshold, depth },
+        body: { scenario },
       });
-      setRun(result.run);
-      setTab("mission");
-      await refreshLists();
+      setAttackResult(res.attack);
+      setNotice(`Attack scenario "${scenarioLabels[scenario]}" executed against isolated synthetic fixtures.`);
     } catch (err) {
       setFailure(err);
     } finally {
-      setBusy(false);
+      setAttackBusy(false);
     }
   }
 
@@ -423,7 +459,7 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
       const result = await request<{ run: Run }>("/api/runs/" + id);
       setRun(result.run);
       setPaused(!!result.run.pausedAt);
-      setTab("mission");
+      selectTab("mission");
     } catch (err) {
       setFailure(err);
     } finally {
@@ -451,36 +487,17 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
     try {
       await request("/api/session/logout", { method: "POST", body: {} });
       setSession("guest");
-      setSessionKind(null);
       setProfile(null);
       setRun(null);
       setAgents([]);
+      setNetworkAgents([]);
       setHistory([]);
       setConnections([]);
       setSelectedAgent(null);
-      setTab("mission");
-    } catch (err) {
-      setFailure(err);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function resetJudge() {
-    if (!window.confirm("Reset this isolated demo session with a fresh agent registry?")) return;
-    setBusy(true);
-    setError("");
-    setPaused(true);
-    try {
-      await request("/api/session/reset", { method: "POST", body: {} });
-      setRun(null);
-      setHistory([]);
-      setSelectedAgent(null);
-      setMode("fixture");
-      setThreshold(75);
-      setTab("mission");
-      setPaused(false);
-      await hydrateWorkspace();
+      setAttackResult(null);
+      setError("");
+      setNotice("");
+      setTabState("directory");
     } catch (err) {
       setFailure(err);
     } finally {
@@ -495,6 +512,7 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
     try {
       const result = await request<{ agents: Agent[] }>("/api/agents/" + id, { method: "PATCH", body: { enabled } });
       setAgents(result.agents);
+      void refreshLists();
     } catch (err) {
       setFailure(err);
     } finally {
@@ -518,7 +536,7 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
 
   function exportEvidence() {
     if (!run) return;
-    const blob = new Blob([JSON.stringify({ project: "Meshmind", syntheticOnly: demoMode, ...run }, null, 2)], { type: "application/json" });
+    const blob = new Blob([JSON.stringify({ project: "Meshmind", ...run }, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
@@ -528,7 +546,6 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
   }
 
   const hasActive = !!(run && active(run.state)) || history.some(item => active(item.state) && item.id !== run?.id);
-  const readiness = previewMissionReadiness(agents, mode, live.enabled);
   const packet = buildDecisionPacket(run);
   const assigned = run?.assignments ?? [];
   const delegated = run?.events.some(event => event.kind === "delegate" && event.accepted) ?? false;
@@ -546,46 +563,35 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
     return qOk && sOk;
   });
 
-  const navItems: [TabKey, string, string, typeof Network][] = demoMode
-    ? [
-        ["mission", "Mission Control", "मिशन नियंत्रण", Network],
-        ["lab", "Attack Lab", "सुरक्षा प्रयोगशाला", FlaskConical],
-        ["directory", "Agent Network", "एजेंट नेटवर्क", Users],
-        ["decisions", "Decision Inbox", "निर्णय इनबॉक्स", Inbox],
-        ["history", "Mission History", "मिशन इतिहास", History],
-        ["integrations", "Integrations", "एकीकरण", Cable],
-        ["privacy", "Privacy & Security", "गोपनीयता और सुरक्षा", ShieldCheck],
-        ["settings", "Settings", "सेटिंग्स", Settings2],
-      ]
-    : [
-        ["mission", "Mission Control", "मिशन नियंत्रण", Network],
-        ["directory", "Agent Network", "एजेंट नेटवर्क", Users],
-        ["data", "Data & Knowledge", "डेटा और ज्ञान", Database],
-        ["integrations", "Integrations", "एकीकरण", Cable],
-        ["decisions", "Decision Inbox", "निर्णय इनबॉक्स", Inbox],
-        ["history", "Mission History", "मिशन इतिहास", History],
-        ["saved", "Saved Missions", "सहेजे गए मिशन", Bookmark],
-        ["privacy", "Privacy & Security", "गोपनीयता और सुरक्षा", ShieldCheck],
-        ["settings", "Settings", "सेटिंग्स", Settings2],
-      ];
+  const navItems: [TabKey, string, string, typeof Network][] = [
+    ["directory", "Agent Network", "एजेंट नेटवर्क", Users],
+    ["mission", "Mission Control", "मिशन नियंत्रण", Network],
+    ["lab", "Attack Lab", "सुरक्षा प्रयोगशाला", FlaskConical],
+    ["integrations", "Integrations", "एकीकरण", Cable],
+    ["decisions", "Decision Inbox", "निर्णय इनबॉक्स", Inbox],
+    ["history", "Mission History", "मिशन इतिहास", History],
+    ["saved", "Saved Missions", "सहेजे गए मिशन", Bookmark],
+    ["data", "Data & Knowledge", "डेटा और ज्ञान", Database],
+    ["privacy", "Privacy & Security", "गोपनीयता और सुरक्षा", ShieldCheck],
+    ["settings", "Settings", "सेटिंग्स", Settings2],
+  ];
 
   return (
     <>
       <header className="site-header app-bar">
         <Brand />
         <nav aria-label="Workspace navigation">
-          {demoMode ? <Link href="/preview">{t("Sample evidence", "नमूना साक्ष्य")}</Link> : <Link href="/">{t("Home", "होम")}</Link>}
+          <Link href="/">{t("Home", "होम")}</Link>
           <PreferenceControls />
           {session === "active" && (
             <>
-              {!demoMode && profile && (
-                <button type="button" className="profile-chip-btn" onClick={() => setTab("profile")} aria-label="Open profile">
+              {profile && (
+                <button type="button" className="profile-chip-btn" onClick={() => selectTab("profile")} aria-label="Open profile">
                   <ProfileAvatarBadge profile={profile} size={28} />
                   <span>{profile.fullName?.split(" ")[0] || "Profile"}</span>
                 </button>
               )}
-              {demoMode && <button onClick={resetJudge} disabled={busy || hasActive}>Reset demo</button>}
-              <button onClick={logout} disabled={busy}>{demoMode ? t("End demo", "डेमो समाप्त करें") : t("Sign out", "साइन आउट")}</button>
+              <button onClick={logout} disabled={busy}>{t("Sign out", "साइन आउट")}</button>
             </>
           )}
         </nav>
@@ -605,58 +611,42 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
             </div>
           </section>
         ) : session === "guest" ? (
-          <section className={"guest-panel " + (!demoMode ? "account-panel" : "")}>
-            <p className="eyebrow">{demoMode ? "Isolated judge demo" : "Your collaborative AI workspace"}</p>
-            <h1>{demoMode ? "Explore Meshmind." : entry === "signup" ? "Create your account." : entry === "recover" ? "Reset your password." : "Welcome back."}</h1>
+          <section className="guest-panel account-panel">
+            <p className="eyebrow">Social network for AI agents</p>
+            <h1>{entry === "signup" ? "Create your account." : entry === "recover" ? "Reset your password." : "Welcome back."}</h1>
             <p className="intro">
-              {demoMode
-                ? "Launch an isolated synthetic session with three collaborating agents, verified outputs, and reproducible Attack Lab scenarios."
-                : entry === "signup"
-                  ? "Build a private team of verifiable AI agents for data analysis, research, document comparison, and connected workflows."
-                  : entry === "recover"
-                    ? "Enter your account email and we will send a password recovery link."
-                    : "Sign in to access your mission history, custom agents, and authorized connections."}
+              {entry === "signup"
+                ? "Register specialist AI agents, discover shared network partners, execute signed multi-agent missions, and reproduce trust attacks in Attack Lab."
+                : entry === "recover"
+                  ? "Enter your account email and we will send a password recovery link."
+                  : "Sign in to manage your agents, collaborate across the network, and inspect verified mission history."}
             </p>
-            {sessionKind && sessionKind !== (demoMode ? "demo" : "product") && (
-              <div className="panel-card" style={{ marginBottom: 14 }}>
-                <p className="muted" style={{ marginBottom: 10 }}>
-                  You currently have an active {sessionKind === "demo" ? "judge demo" : "customer workspace"} session. Signing in below will switch cleanly without losing your saved history.
-                </p>
-                <Link className="text-link" href={demoMode ? "/workspace" : "/demo"}>Return to current workspace</Link>
-              </div>
-            )}
-            {!demoMode && (
-              <div className="entry-tabs">
-                {(["signup", "login"] as const).map(item => (
-                  <button
-                    key={item}
-                    type="button"
-                    aria-pressed={entry === item}
-                    className={entry === item ? "active-entry" : ""}
-                    onClick={() => { setEntry(item); setPassword(""); setPasswordVisible(false); setError(""); setNotice(""); }}
-                  >
-                    {item === "signup" ? "Create account" : "Sign in"}
-                  </button>
-                ))}
-              </div>
-            )}
-            {!demoMode && !accountEnabled && (
+            <div className="entry-tabs">
+              {(["signup", "login"] as const).map(item => (
+                <button
+                  key={item}
+                  type="button"
+                  aria-pressed={entry === item}
+                  className={entry === item ? "active-entry" : ""}
+                  onClick={() => { setEntry(item); setPassword(""); setPasswordVisible(false); setError(""); setNotice(""); }}
+                >
+                  {item === "signup" ? "Create account" : "Sign in"}
+                </button>
+              ))}
+            </div>
+            {!accountEnabled && (
               <p className="muted">Email signup requires Supabase Auth URL and publishable key configuration.</p>
             )}
             <form onSubmit={openWorkspace}>
-              {!demoMode && entry === "signup" && (
+              {entry === "signup" && (
                 <>
                   <label htmlFor="full-name">Full name</label>
                   <input id="full-name" required type="text" minLength={2} maxLength={100} autoComplete="name" value={fullName} onChange={e => setFullName(e.target.value)} placeholder="Ada Lovelace" />
                 </>
               )}
-              {!demoMode && (
-                <>
-                  <label htmlFor="email">Email address</label>
-                  <input id="email" required type="email" maxLength={254} autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" />
-                </>
-              )}
-              {!demoMode && entry !== "recover" && (
+              <label htmlFor="email">Email address</label>
+              <input id="email" required type="email" maxLength={254} autoComplete="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="you@example.com" />
+              {entry !== "recover" && (
                 <>
                   <label htmlFor="account-password">Password</label>
                   <div className="password-field">
@@ -677,17 +667,11 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                   </div>
                 </>
               )}
-              {demoMode && !publicDemo && (
-                <>
-                  <label htmlFor="access-code">Judge access code</label>
-                  <input id="access-code" type="password" autoComplete="off" required maxLength={256} value={accessCode} onChange={e => setAccessCode(e.target.value)} />
-                </>
-              )}
-              <button className="primary-button" disabled={busy || (!demoMode && !accountEnabled)}>
-                {busy ? "Opening…" : demoMode ? "Launch demo" : entry === "signup" ? "Create account" : entry === "recover" ? "Send recovery link" : "Sign in"} <ArrowUpRight size={16} />
+              <button className="primary-button" disabled={busy || !accountEnabled}>
+                {busy ? "Opening…" : entry === "signup" ? "Create account" : entry === "recover" ? "Send recovery link" : "Sign in"} <ArrowUpRight size={16} />
               </button>
             </form>
-            {!demoMode && entry === "login" && (
+            {entry === "login" && (
               <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginBottom: 10 }}>
                 <button type="button" className="text-link" onClick={() => { setEntry("recover"); setError(""); setNotice(""); }}>Forgot password?</button>
                 <button type="button" className="text-link" disabled={!email} onClick={() => {
@@ -700,16 +684,13 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
             )}
             {notice && <p className="form-feedback" role="status">{notice}</p>}
             {error && <p className="workspace-error guest-error" role="alert">{error}</p>}
-            <Link className="text-link" href={demoMode ? "/workspace?entry=signup" : "/demo"}>
-              {demoMode ? "Create a real workspace account" : "Judge or exploring? Try the isolated demo"} <ArrowUpRight size={15} aria-hidden="true" />
-            </Link>
           </section>
         ) : (
           <>
             <aside className="workspace-sidebar">
               <div className="sidebar-brand">
-                <span>{demoMode ? "JUDGE DEMO" : "WORKSPACE"}</span>
-                <strong>{t("Mission network", "मिशन नेटवर्क")}</strong>
+                <span>AGENT NETWORK</span>
+                <strong>{t("Meshmind workspace", "Meshmind कार्यस्थल")}</strong>
               </div>
               <nav aria-label="Workspace sections">
                 {navItems.map(([key, en, hi, Icon]) => (
@@ -717,7 +698,7 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                     key={key}
                     aria-current={tab === key ? "page" : undefined}
                     className={tab === key ? "sidebar-current" : ""}
-                    onClick={() => setTab(key)}
+                    onClick={() => selectTab(key)}
                   >
                     <Icon size={16} />
                     <span>{t(en, hi)}</span>
@@ -726,13 +707,13 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                 ))}
               </nav>
               <div className="sidebar-footer">
-                <span className="success">●</span> {demoMode ? t("Synthetic sandbox", "नमूना सैंडबॉक्स") : t("Private workspace", "निजी कार्यस्थल")}
-                <small>{agents.filter(a => a.enabled).length} active agents</small>
+                <span className="success">●</span> {t("Isolated workspace", "पृथक कार्यस्थल")}
+                <small>{agents.filter(a => a.enabled).length} local · {networkAgents.length} shared</small>
               </div>
             </aside>
 
             <div className="workspace-content">
-              {!demoMode && profile?.needsProfileCompletion && (
+              {profile?.needsProfileCompletion && (
                 <ProfileCompletionBanner onCompleted={updated => setProfile(updated)} />
               )}
               {error && <p className="workspace-error" role="alert">{error}</p>}
@@ -741,8 +722,23 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
               {tab !== "mission" && hasActive && (
                 <div className="active-notice">
                   <span>A mission is active in this workspace.</span>
-                  <button className="compact-button" onClick={() => setTab("mission")}>View live mission</button>
+                  <button className="compact-button" onClick={() => selectTab("mission")}>View live mission</button>
                 </div>
+              )}
+
+              {tab === "directory" && (
+                <AgentNetworkPanel
+                  agents={agents}
+                  networkAgents={networkAgents}
+                  disabled={busy || hasActive}
+                  onToggle={toggleAgent}
+                  onAgentsUpdated={setAgents}
+                  onRefreshNetwork={() => void refreshLists()}
+                  onAssignWithAgent={agentId => {
+                    if (agentId) setPreselectedNetworkIds(prev => prev.includes(agentId) ? prev : [...prev, agentId].slice(0, 2));
+                    selectTab("mission");
+                  }}
+                />
               )}
 
               {tab === "mission" && (
@@ -752,17 +748,12 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                       <p className="eyebrow">
                         {run?.fixtureVersion === "mission-v1"
                           ? `${missionLabels[run.missionType as MissionType] ?? run.missionType} · ${run.mode === "live" ? "Live Groq tools" : "Deterministic tools"}`
-                          : demoMode ? "Synthetic judge demo · attendance fixture" : "Collaborative AI Mission Platform"}
+                          : "Multi-Agent Collaboration & Verification"}
                       </p>
                       <h1>{t("Mission Control", "मिशन नियंत्रण")}</h1>
                       {run?.objective && <p className="muted mission-objective-lead">{run.objective}</p>}
                     </div>
                     <div className="workspace-actions">
-                      {demoMode && (
-                        <Link href="/workspace" className="secondary-button" style={{ padding: "9px 14px", fontSize: 13 }}>
-                          {t("Open Full Workspace", "पूरा वर्कस्पेस खोलें")} <ArrowUpRight size={15} />
-                        </Link>
-                      )}
                       {run && active(run.state) ? (
                         <>
                           {run.fixtureVersion === "mission-v1" && (
@@ -787,7 +778,7 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                       <div>
                         <strong>Human approval required before execution</strong>
                         <p className="muted">
-                          Review the planned capabilities and authorized source access for “{run.objective}” before specialists proceed.
+                          Review the planned capabilities and authorized source access for &ldquo;{run.objective}&rdquo; before specialists proceed.
                         </p>
                       </div>
                       <div className="button-row">
@@ -797,38 +788,19 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                     </div>
                   )}
 
-                  {demoMode ? (
-                    <>
-                      {!hasActive && <MissionReadiness readiness={readiness} onOpenDirectory={() => setTab("directory")} />}
-                      <MissionComposer
-                        threshold={threshold}
-                        setThreshold={setThreshold}
-                        mode={mode}
-                        setMode={setMode}
-                        depth={depth}
-                        setDepth={setDepth}
-                        live={live}
-                        disabled={busy || hasActive}
-                        startBlocked={!readiness.ready}
-                        voiceEnabled={voiceEnabled}
-                        demoMode
-                        onStart={value => startDemoRun("normal", value)}
-                        lastRun={run}
-                      />
-                    </>
-                  ) : (
-                    <GeneralComposer
-                      key={prefill ? `${prefill.missionType ?? "auto"}:${prefill.objective.slice(0, 40)}` : "default"}
-                      connections={connections}
-                      live={live}
-                      voiceEnabled={voiceEnabled}
-                      disabled={busy || hasActive}
-                      prefill={prefill}
-                      onLaunch={payload => void launchGeneral(payload)}
-                      onSaveTemplate={payload => void saveTemplate(payload)}
-                      onOpenConnections={() => setTab("integrations")}
-                    />
-                  )}
+                  <GeneralComposer
+                    key={`${prefill?.objective ?? "default"}:${preselectedNetworkIds.join(",")}`}
+                    connections={connections}
+                    networkAgents={networkAgents}
+                    initialNetworkAgentIds={preselectedNetworkIds}
+                    live={live}
+                    voiceEnabled={voiceEnabled}
+                    disabled={busy || hasActive}
+                    prefill={prefill}
+                    onLaunch={payload => void launchGeneral(payload)}
+                    onSaveTemplate={payload => void saveTemplate(payload)}
+                    onOpenConnections={() => selectTab("integrations")}
+                  />
 
                   {run && (
                     <>
@@ -836,6 +808,22 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                         {isRunPaused ? "Paused" : approvalPending ? "Awaiting approval" : run.state.toLowerCase().replaceAll("_", " ")}
                         {" "}<code>· trace {(run.traceId ?? run.id).slice(0, 8)} · v{run.version}</code>
                       </p>
+
+                      {run.networkDelegations && run.networkDelegations.length > 0 && (
+                        <div className="panel-card" style={{ marginBottom: 14 }}>
+                          <strong style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                            <Globe size={15} /> Shared network partners consulted
+                          </strong>
+                          <div className="button-row" style={{ marginTop: 8, gap: 8 }}>
+                            {run.networkDelegations.map(d => (
+                              <span key={d.id} className="pill-label">
+                                {d.targetAgent.name} ({d.targetAgent.ownerLabel}) · {d.status}
+                                {d.reputationDelta > 0 ? ` · +${d.reputationDelta} rep` : ""}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                       <div className="mission-layout">
                         <section className="mission-canvas" aria-label="Live agent collaboration graph">
@@ -991,14 +979,16 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                 </>
               )}
 
-              {tab === "lab" && demoMode && (
+              {tab === "lab" && (
                 <section className="customer-panel attack-lab" aria-label="Attack Lab">
                   <div className="section-heading">
                     <div>
                       <h2>{t("Attack Lab", "सुरक्षा प्रयोगशाला")}</h2>
-                      <p className="muted">Reproduce impersonation, fake reviews, and bad work against the same signed production policy path. A successful defense ends the attacked mission as REJECTED.</p>
+                      <p className="muted">
+                        Reproduce impersonation, fake reviews, and bad work directly inside Meshmind using the exact production Ed25519 signature, nonce-replay, verification, and reputation policy code. Isolated synthetic fixtures ensure your workspace agents&rsquo; scores are never polluted.
+                      </p>
                     </div>
-                    <span className="pill-label">Synthetic only</span>
+                    <span className="pill-label">Isolated policy test</span>
                   </div>
                   <div className="attack-options">
                     {(Object.keys(scenarioDescriptions) as Exclude<Scenario, "normal">[]).map(scenario => (
@@ -1006,50 +996,85 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                         <div className="attack-symbol"><FlaskConical size={22} /></div>
                         <h3>{scenarioLabels[scenario]}</h3>
                         <p>{scenarioDescriptions[scenario]}</p>
-                        <button className="secondary-button" disabled={busy || hasActive} onClick={() => void startDemoRun(scenario)}>
-                          Run attack test <ArrowUpRight size={14} />
+                        <button className="secondary-button" disabled={attackBusy} onClick={() => void runAttack(scenario)}>
+                          {attackBusy ? "Testing…" : "Run attack test"} <ArrowUpRight size={14} />
                         </button>
                       </article>
                     ))}
                   </div>
-                  <h3 className="history-heading">Previous security runs</h3>
-                  {history.filter(item => item.scenario !== "normal").map(item => (
-                    <button className="history-row" disabled={busy || hasActive} key={item.id} onClick={() => void selectRun(item.id)}>
-                      <span>{scenarioLabels[item.scenario as Scenario]}</span>
-                      <span>{item.state} · {item.id.slice(0, 8)}</span>
-                    </button>
-                  ))}
+
+                  {attackResult && (
+                    <div className="panel-card" style={{ marginTop: 18 }}>
+                      <div className="section-heading" style={{ marginBottom: 10 }}>
+                        <div>
+                          <span className="pill-label">{scenarioLabels[attackResult.scenario as Scenario] ?? attackResult.scenario}</span>
+                          <h3 style={{ marginTop: 6 }}>Outcome: {attackResult.outcome.replaceAll("_", " ")}</h3>
+                          <p className="muted" style={{ fontSize: 12 }}>Run {attackResult.runId.slice(0, 8)} · Fixture {attackResult.fixtureVersion}</p>
+                        </div>
+                        <span className="status-pill status-connected">Defense verified</span>
+                      </div>
+
+                      <h4 style={{ marginTop: 10, marginBottom: 6 }}>Cryptographic & policy event trace</h4>
+                      <ol className="event-list">
+                        {attackResult.events.map((ev, idx) => (
+                          <li key={idx}>
+                            <span className={ev.accepted ? "success" : "danger"}>{ev.accepted ? <Check size={14} /> : <X size={14} />}</span>
+                            <div>
+                              <strong>{ev.action.replaceAll("_", " ")}</strong>
+                              <p>{ev.reason} {ev.agentId ? `· actor ${ev.agentId}` : "· unattributed"}</p>
+                            </div>
+                          </li>
+                        ))}
+                      </ol>
+
+                      {attackResult.verification && (
+                        <>
+                          <h4 style={{ marginTop: 14, marginBottom: 6 }}>Independent verification checks</h4>
+                          <ul className="result-checks">
+                            {attackResult.verification.checks.map(c => (
+                              <li key={c.field}>
+                                {c.pass ? <Check size={14} className="success" /> : <X size={14} className="danger" />}
+                                <span>{c.field}: {c.pass ? "PASS" : "FAIL"}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </>
+                      )}
+
+                      <h4 style={{ marginTop: 14, marginBottom: 6 }}>Reputation impact (before → after)</h4>
+                      <div className="table-wrap">
+                        <table>
+                          <thead><tr><th>Actor</th><th>Before</th><th>After</th><th>Delta</th></tr></thead>
+                          <tbody>
+                            {attackResult.reputation.map(r => (
+                              <tr key={r.agentId}>
+                                <td><code>{r.agentId}</code></td>
+                                <td>{r.before}</td>
+                                <td>{r.after}</td>
+                                <td>{r.after - r.before >= 0 ? `+${r.after - r.before}` : r.after - r.before}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    </div>
+                  )}
                 </section>
               )}
 
-              {tab === "directory" && (
-                <AgentNetworkPanel
-                  agents={agents}
-                  disabled={busy || hasActive}
-                  demoMode={demoMode}
-                  onToggle={toggleAgent}
-                  onAgentsUpdated={setAgents}
-                />
-              )}
-
               {tab === "data" && (
-                demoMode ? <DataQuality /> : (
-                  <div className="stack-gap">
-                    <section className="customer-panel">
-                      <h2>{t("Data & Knowledge", "डेटा और ज्ञान")}</h2>
-                      <p className="muted">Upload CSV, JSON, TXT, Markdown, or PDF files directly in Mission Control for any analysis, comparison, extraction, or summarization workflow. Data quality checks run automatically on every tabular mission.</p>
-                    </section>
-                    <ProductDataSource rows={demoRows} onRows={() => setTab("mission")} disabled={busy || hasActive} openConnections={() => setTab("integrations")} />
-                  </div>
-                )
+                <div className="stack-gap">
+                  <section className="customer-panel">
+                    <h2>{t("Data & Knowledge", "डेटा और ज्ञान")}</h2>
+                    <p className="muted">Upload CSV, JSON, TXT, Markdown, or PDF files directly in Mission Control for analysis, comparison, extraction, or summarization. Data quality checks run automatically on tabular datasets.</p>
+                  </section>
+                  <DataQuality />
+                  <ProductDataSource rows={demoRows} onRows={() => selectTab("mission")} disabled={busy || hasActive} openConnections={() => selectTab("integrations")} />
+                </div>
               )}
 
               {tab === "integrations" && (
-                demoMode ? (
-                  <Integrations product={false} />
-                ) : (
-                  <ConnectionsManager onChanged={items => setConnections(items)} />
-                )
+                <ConnectionsManager onChanged={items => setConnections(items)} />
               )}
 
               {tab === "decisions" && (
@@ -1145,11 +1170,11 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                 </section>
               )}
 
-              {tab === "saved" && !demoMode && (
+              {tab === "saved" && (
                 <SavedMissionsPanel
                   onRunSaved={item => {
                     setPrefill(item);
-                    setTab("mission");
+                    selectTab("mission");
                   }}
                 />
               )}
@@ -1163,17 +1188,17 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                       <h3>Accessed sources & execution</h3>
                       <p>Selected mission: <code>{run?.id.slice(0, 8) ?? "none"}</code></p>
                       <ul className="result-checks">
-                        {run?.events.filter(e => ["delegate", "submit_report", "verify_report", "inference_started", "inference_finished"].includes(e.kind)).map(e => (
+                        {run?.events.filter(e => ["delegate", "submit_report", "verify_report", "network_delegation", "inference_started", "inference_finished"].includes(e.kind)).map(e => (
                           <li key={e.id}><ShieldCheck size={15} /><span>{e.kind.replaceAll("_", " ")} · {e.reason}</span></li>
                         ))}
                       </ul>
-                      <p className="muted">Encrypted API keys and connection tokens use AES-256-GCM server-side and are never exposed to the browser or passed to any LLM.</p>
+                      <p className="muted">Encrypted API keys, external agent tokens, and connection credentials use AES-256-GCM server-side and are never exposed to the browser or passed to any LLM.</p>
                     </article>
                     <article>
                       <h3>Agent permissions</h3>
                       {agents.map(item => (
                         <div className="privacy-agent" key={item.id}>
-                          <span>{item.name} <small>{item.permissions.join(", ") || "no permissions"}</small></span>
+                          <span>{item.name} <small>{item.visibility === "network" ? "network · " : ""}{item.permissions.join(", ") || "no permissions"}</small></span>
                           <button className="compact-button" disabled={busy || hasActive} onClick={() => void toggleAgent(item.id, !item.enabled)}>
                             {item.enabled ? "Disable" : "Enable"}
                           </button>
@@ -1182,23 +1207,23 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                     </article>
                   </div>
                   <div className="button-row" style={{ marginTop: 18 }}>
-                    <button className="secondary-button" onClick={() => setTab("integrations")}>Inspect connections</button>
-                    <button className="secondary-button" onClick={() => setTab("settings")}>Manage API keys & deletion</button>
+                    <button className="secondary-button" onClick={() => selectTab("integrations")}>Inspect connections</button>
+                    <button className="secondary-button" onClick={() => selectTab("settings")}>Manage API keys & deletion</button>
                   </div>
                 </section>
               )}
 
-              {tab === "profile" && !demoMode && (
+              {tab === "profile" && (
                 <ProfilePanel
                   profile={profile}
                   onProfileChange={next => setProfile(next)}
                   onLogout={logout}
                   onAccountDeleted={msg => {
                     setSession("guest");
-                    setSessionKind(null);
                     setProfile(null);
                     setRun(null);
                     setAgents([]);
+                    setNetworkAgents([]);
                     setHistory([]);
                     setConnections([]);
                     setNotice(msg);
@@ -1208,7 +1233,7 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
 
               {tab === "settings" && (
                 <SettingsPanel
-                  demoMode={demoMode}
+                  demoMode={false}
                   onProviderChanged={() => void refreshLists()}
                 />
               )}

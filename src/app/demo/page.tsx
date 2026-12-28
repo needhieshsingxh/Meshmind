@@ -1,4 +1,5 @@
-import type { Metadata } from "next";
-import { Workspace } from "@/components/workspace";
-export const metadata:Metadata={title:"Judge demo"};
-export default function DemoPage(){return <Workspace demoMode/>}
+import { redirect } from "next/navigation";
+
+export default function DemoRedirectPage() {
+  redirect("/workspace?tab=lab");
+}
