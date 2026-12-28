@@ -40,4 +40,5 @@ for i in $(seq 1 40);do if curl -fsS "$APP_ORIGIN/api/session" >/dev/null 2>&1;t
 npm run test:backend
 npm run test:integrations
 node --import tsx scripts/smoke-product.ts
+node --import tsx scripts/smoke-general.ts
 

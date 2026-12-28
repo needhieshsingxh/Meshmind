@@ -1,40 +1,50 @@
-import { discoverTeam } from "@/domain/discovery";
-import { agentFixture } from "@/fixtures/agents";
-import { attendanceFixture } from "@/fixtures/attendance";
-import { analyzeAttendance, verifyAttendance } from "@/domain/attendance";
 import { CinematicPreview, type WalkthroughStep } from "./cinematic-preview";
+import { AGENT_ACCENTS } from "@/domain/discovery";
 
 export function NetworkPreview() {
-  const team = discoverTeam(agentFixture, "atlas");
-  const report = analyzeAttendance(attendanceFixture);
-  const verification = verifyAttendance(attendanceFixture, report);
-  const chosen = team.analyst.selected;
-  const verifier = team.verifier.selected;
   const steps: [WalkthroughStep, WalkthroughStep, WalkthroughStep] = [
     {
-      phase: "Discover", name: team.planner.name, role: "Planner", activity: "Find eligible agents",
-      detail: "Capability, permissions and reputation determine the team. The planner does not choose agents by name.",
+      phase: "Discover",
+      identity: "atlas",
+      name: "Atlas",
+      role: "Planner",
+      accentColor: AGENT_ACCENTS.atlas,
+      activity: "Select eligible team",
+      detail: "Atlas translates a mission objective into required capabilities and discovers qualified specialists by permission and verified reputation.",
+      avatarState: "discovering",
       evidence: [
-        { label: "Analyst selected", value: chosen?.name ?? "Unavailable" },
-        { label: "Verifier selected", value: verifier?.name ?? "Unavailable" },
+        { label: "Registry check", value: "Capability + permission" },
+        { label: "Delegation", value: "Ed25519 signed envelope" },
       ],
     },
     {
-      phase: "Collaborate", name: chosen?.name ?? "Unavailable", role: "Analyst", activity: "Analyze attendance",
-      detail: "The selected analyst examines the synthetic records and produces a structured report using the mission threshold.",
+      phase: "Collaborate",
+      identity: "kepler",
+      name: "Kepler",
+      role: "Research & Data",
+      accentColor: AGENT_ACCENTS.kepler,
+      activity: "Execute scoped tools",
+      detail: "The assigned specialist executes only authorized read-only tools across CSV, JSON, PDF, Markdown, or approved MCP/REST connections.",
+      avatarState: "working",
       evidence: [
-        { label: "Student records", value: String(report.students) },
-        { label: "Below " + report.threshold + "%", value: String(report.flaggedIds.length) },
+        { label: "Execution mode", value: "Tool-calling + deterministic" },
+        { label: "Boundary", value: "No shell / SQL / arbitrary URL" },
       ],
     },
     {
-      phase: "Verify", name: verifier?.name ?? "Unavailable", role: "Verifier", activity: "Check the report",
-      detail: "An independent calculation checks the report against the fixture rather than trusting the analyst's claim.",
+      phase: "Verify",
+      identity: "echo",
+      name: "Echo",
+      role: "Verifier",
+      accentColor: AGENT_ACCENTS.echo,
+      activity: "Audit claims independently",
+      detail: "Echo independently recalculates numeric results and confirms cited quotes against immutable source snapshots before any reputation credit is recorded.",
+      avatarState: "verifying",
       evidence: [
-        { label: "Independent checks", value: verification.checks.filter(check => check.pass).length + "/" + verification.checks.length },
-        { label: "Fixture result", value: verification.pass ? "Verified" : "Rejected" },
+        { label: "Trust rule", value: "Deterministic ground truth" },
+        { label: "Reputation", value: "+5 verified / -15 bad work" },
       ],
     },
   ];
-  return <CinematicPreview steps={steps}/>;
+  return <CinematicPreview steps={steps} />;
 }

@@ -30,40 +30,135 @@ enum AgentRole {
 }
 
 model DemoSession {
-  id        String   @id @default(uuid()) @db.Uuid
-  tokenHash String   @unique @db.Char(64)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-  expiresAt DateTime @db.Timestamptz(3)
-  runCount  Int      @default(0)
-  agents    Agent[]
-  runs      Run[]
-  account   DemoAccount?
-  integrations IntegrationEvent[]
+  id                  String               @id @default(uuid()) @db.Uuid
+  tokenHash           String               @unique @db.Char(64)
+  createdAt           DateTime             @default(now()) @db.Timestamptz(3)
+  expiresAt           DateTime             @db.Timestamptz(3)
+  runCount            Int                  @default(0)
+  agents              Agent[]
+  runs                Run[]
+  account             DemoAccount?
+  integrations        IntegrationEvent[]
+  connections         Connection[]
+  connectionActivity  ConnectionActivity[]
+  providerKey         UserProviderKey?
+  savedMissions       SavedMission[]
 
   @@index([expiresAt])
   @@schema("meshmind")
 }
 
 model DemoAccount {
-  authUserId String @id @db.Uuid
-  handle String @unique @db.VarChar(24)
-  kind String @default("demo") @db.VarChar(12)
-  sessionId String @unique @db.Uuid
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-  session DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  authUserId String      @id @db.Uuid
+  handle     String      @unique @db.VarChar(24)
+  kind       String      @default("demo") @db.VarChar(12)
+  sessionId  String      @unique @db.Uuid
+  createdAt  DateTime    @default(now()) @db.Timestamptz(3)
+  session    DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
   @@schema("meshmind")
 }
 
 model IntegrationEvent {
-  id String @id @default(uuid()) @db.Uuid
-  sessionId String @db.Uuid
-  kind String @db.VarChar(8)
-  outcome String @db.VarChar(8)
-  createdAt DateTime @default(now()) @db.Timestamptz(3)
-  session DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  id        String      @id @default(uuid()) @db.Uuid
+  sessionId String      @db.Uuid
+  kind      String      @db.VarChar(8)
+  outcome   String      @db.VarChar(8)
+  createdAt DateTime    @default(now()) @db.Timestamptz(3)
+  session   DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
 
   @@index([sessionId, createdAt])
+  @@schema("meshmind")
+}
+
+model Connection {
+  id                    String               @id @default(uuid()) @db.Uuid
+  sessionId             String               @db.Uuid
+  name                  String               @db.VarChar(80)
+  description           String               @default("") @db.VarChar(240)
+  kind                  String               @db.VarChar(8)
+  url                   String               @db.VarChar(700)
+  encryptedToken        String?
+  hasToken              Boolean              @default(false)
+  permissions           String[]
+  enabled               Boolean              @default(true)
+  authorizedForMissions Boolean              @default(false)
+  lastTestedAt          DateTime?            @db.Timestamptz(3)
+  lastStatus            String?              @db.VarChar(40)
+  metadata              Json?
+  createdAt             DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime             @updatedAt @db.Timestamptz(3)
+  session               DemoSession          @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  activity              ConnectionActivity[]
+
+  @@index([sessionId, createdAt])
+  @@schema("meshmind")
+}
+
+model ConnectionActivity {
+  id           String      @id @default(uuid()) @db.Uuid
+  sessionId    String      @db.Uuid
+  connectionId String?     @db.Uuid
+  kind         String      @db.VarChar(16)
+  action       String      @db.VarChar(48)
+  target       String      @db.VarChar(160)
+  outcome      String      @db.VarChar(16)
+  detail       String?     @db.VarChar(240)
+  createdAt    DateTime    @default(now()) @db.Timestamptz(3)
+  session      DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  connection   Connection? @relation(fields: [connectionId], references: [id], onDelete: SetNull)
+
+  @@index([sessionId, createdAt])
+  @@schema("meshmind")
+}
+
+model UserProviderKey {
+  sessionId     String      @id @db.Uuid
+  provider      String      @default("groq") @db.VarChar(16)
+  encryptedKey  String
+  maskedKey     String      @db.VarChar(32)
+  selectedModel String      @db.VarChar(64)
+  lastTestedAt  DateTime?   @db.Timestamptz(3)
+  lastStatus    String?     @db.VarChar(40)
+  updatedAt     DateTime    @updatedAt @db.Timestamptz(3)
+  session       DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@schema("meshmind")
+}
+
+model SavedMission {
+  id                  String      @id @default(uuid()) @db.Uuid
+  sessionId           String      @db.Uuid
+  title               String      @db.VarChar(100)
+  description         String      @default("") @db.VarChar(280)
+  missionType         String      @db.VarChar(32)
+  objective           String
+  executionMode       String      @default("balanced") @db.VarChar(12)
+  depth               String      @default("standard") @db.VarChar(12)
+  threshold           Int         @default(75)
+  config              Json?
+  sourceConnectionIds String[]
+  createdAt           DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime    @updatedAt @db.Timestamptz(3)
+  session             DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, updatedAt])
+  @@schema("meshmind")
+}
+
+model RunQaEntry {
+  id        String   @id @default(uuid()) @db.Uuid
+  sessionId String   @db.Uuid
+  runId     String   @db.Uuid
+  question  String   @db.VarChar(300)
+  answer    String
+  source    String?  @db.VarChar(160)
+  grounded  Boolean  @default(true)
+  mode      String   @default("deterministic") @db.VarChar(16)
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  run       Run      @relation(fields: [sessionId, runId], references: [sessionId, id], onDelete: Cascade)
+
+  @@index([sessionId, runId, createdAt])
   @@schema("meshmind")
 }
 
@@ -82,6 +177,10 @@ model Agent {
   slug            String            @db.VarChar(32)
   name            String            @db.VarChar(64)
   ownerLabel      String            @db.VarChar(80)
+  roleTitle       String?           @db.VarChar(48)
+  accentColor     String?           @db.VarChar(16)
+  description     String?           @db.VarChar(240)
+  isCustom        Boolean           @default(false)
   capabilities    String[]
   permissions     String[]
   enabled         Boolean           @default(true)
@@ -101,33 +200,45 @@ model Agent {
 }
 
 model Run {
-  id             String            @id @default(uuid()) @db.Uuid
-  sessionId      String            @db.Uuid
-  fixtureVersion String            @db.VarChar(40)
-  sourceRows     Json?
-  sourceDigest   String?           @db.Char(64)
-  state          RunState          @default(QUEUED)
-  version        Int               @default(0)
-  mode           String            @default("fixture") @db.VarChar(16)
-  scenario       String            @default("normal") @db.VarChar(24)
-  leaseId        String?           @db.Uuid
-  leaseUntil     DateTime?         @db.Timestamptz(3)
-  liveAttempts   Int               @default(0)
-  depth          String            @default("standard") @db.VarChar(12)
-  reviewedAt     DateTime?         @db.Timestamptz(3)
-  threshold      Int               @default(75)
-  report         Json?
-  verification   Json?
-  discovery      Json?
-  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
-  updatedAt      DateTime          @updatedAt @db.Timestamptz(3)
-  cancelledAt    DateTime?         @db.Timestamptz(3)
-  session        DemoSession       @relation(fields: [sessionId], references: [id], onDelete: Cascade)
-  assignments    Assignment[]
-  events         ActionEvent[]
-  nonces         ConsumedNonce[]
-  reputation     ReputationEvent[]
-  reviews        Review[]
+  id               String            @id @default(uuid()) @db.Uuid
+  sessionId        String            @db.Uuid
+  fixtureVersion   String            @db.VarChar(40)
+  sourceRows       Json?
+  sourceDigest     String?           @db.Char(64)
+  objective        String?
+  missionType      String            @default("attendance") @db.VarChar(32)
+  missionInput     Json?
+  missionPlan      Json?
+  artifact         Json?
+  traceId          String?           @db.Uuid
+  executionMode    String            @default("balanced") @db.VarChar(12)
+  approvalRequired Boolean           @default(false)
+  approvalState    String?           @db.VarChar(16)
+  pausedAt         DateTime?         @db.Timestamptz(3)
+  tokenUsage       Json?
+  state            RunState          @default(QUEUED)
+  version          Int               @default(0)
+  mode             String            @default("fixture") @db.VarChar(16)
+  scenario         String            @default("normal") @db.VarChar(24)
+  leaseId          String?           @db.Uuid
+  leaseUntil       DateTime?         @db.Timestamptz(3)
+  liveAttempts     Int               @default(0)
+  depth            String            @default("standard") @db.VarChar(12)
+  reviewedAt       DateTime?         @db.Timestamptz(3)
+  threshold        Int               @default(75)
+  report           Json?
+  verification     Json?
+  discovery        Json?
+  createdAt        DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime          @updatedAt @db.Timestamptz(3)
+  cancelledAt      DateTime?         @db.Timestamptz(3)
+  session          DemoSession       @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  assignments      Assignment[]
+  events           ActionEvent[]
+  nonces           ConsumedNonce[]
+  reputation       ReputationEvent[]
+  reviews          Review[]
+  qaEntries        RunQaEntry[]
 
   @@unique([sessionId, id])
   @@index([sessionId, createdAt])
@@ -221,4 +332,3 @@ model Review {
   @@index([sessionId, runId])
   @@schema("meshmind")
 }
-

@@ -6,18 +6,48 @@ import { db } from "./db";
 import { ApiError, requireBackendConfig } from "./config";
 import { lockActiveSession } from "./sessions";
 import { decryptKey, encryptKey } from "@/domain/session-security";
-import { discover, discoverTeam, type AgentProfile, type Permission } from "@/domain/discovery";
+import {
+  ALL_CAPABILITIES,
+  ALL_PERMISSIONS,
+  AGENT_ACCENTS,
+  discover,
+  discoverTeam,
+  discoverMissionTeam,
+  type AgentProfile,
+  type Capability,
+  type Permission,
+} from "@/domain/discovery";
 import { analyzeAttendance, verifyAttendance, type AttendanceRow } from "@/domain/attendance";
 import { fingerprint, signEnvelope, verifyEnvelope } from "@/domain/signatures";
 import { recordReputation, reviewEligibility, score, type ReputationEvent } from "@/domain/reputation";
 import { attendanceFixture, fixtureVersion } from "@/fixtures/attendance";
-import { customerDatasetVersion,sourceRows as getSourceRows } from "@/domain/product";
+import { orbitTemplate } from "@/fixtures/agents";
+import { customerDatasetVersion, sourceRows as getSourceRows } from "@/domain/product";
 import { missionInputSchema, type MissionInput, type AttackEvidence } from "@/domain/mission";
 import { liveConfig, requestGroqReport, type LiveConfig, type LiveResult } from "@/domain/groq-client";
+import {
+  generalMissionInputSchema,
+  executionBudgets,
+  planMissionObjective,
+  executeDeterministicMission,
+  runDeterministicTool,
+  verifyMissionArtifact,
+  answerMissionArtifact,
+  type GeneralMissionInput,
+  type MissionPlan,
+  type MissionArtifact,
+  type ToolName,
+} from "@/domain/mission-engine";
+import { missionDocumentSchema, type MissionDocument } from "@/domain/document-parser";
+import { runGroqToolLoop, type SupportedGroqModel } from "@/domain/groq-tools";
+import { resolveEffectiveGroq } from "./provider-keys";
+import { executeAuthorizedConnectionRead } from "./connections";
+import { answerVerifiedReport } from "@/domain/customer-tools";
 
+export const GENERAL_MISSION_VERSION = "mission-v1";
 const activeStates: RunState[] = ["QUEUED", "DISCOVERING", "ANALYZING", "VERIFYING"];
-const capabilitySchema = z.array(z.enum(["plan", "analyze", "verify"]));
-const permissionSchema = z.array(z.enum(["mission:plan", "attendance:read", "report:verify"]));
+const capabilitySchema = z.array(z.enum(ALL_CAPABILITIES as unknown as [Capability, ...Capability[]]));
+const permissionSchema = z.array(z.enum(ALL_PERMISSIONS as unknown as [Permission, ...Permission[]]));
 type AgentWithLedger = Agent & { reputation: { agentId: string; runId: string; delta: number; decision: string }[] };
 
 function publicProfile(agent: AgentWithLedger) {
@@ -27,34 +57,207 @@ function publicProfile(agent: AgentWithLedger) {
     throw new Error("Invalid persisted ledger");
   });
   return {
-    id: agent.id, slug: agent.slug, name: agent.name, ownerLabel: agent.ownerLabel,
+    id: agent.id,
+    slug: agent.slug,
+    name: agent.name,
+    ownerLabel: agent.ownerLabel,
+    roleTitle: agent.roleTitle ?? null,
+    accentColor: agent.accentColor ?? AGENT_ACCENTS[agent.slug] ?? "#E85D32",
+    description: agent.description ?? null,
+    isCustom: agent.isCustom,
     capabilities: capabilitySchema.parse(agent.capabilities),
-    permissions: permissionSchema.parse(agent.permissions), enabled: agent.enabled,
-    reputation: score(ledger, agent.id), fingerprint: fingerprint(createPublicKey(agent.publicKey)),
+    permissions: permissionSchema.parse(agent.permissions),
+    enabled: agent.enabled,
+    reputation: score(ledger, agent.id),
+    fingerprint: fingerprint(createPublicKey(agent.publicKey)),
   };
 }
+
 async function loadProfiles(tx: Prisma.TransactionClient, sessionId: string) {
   const agents = await tx.agent.findMany({
-    where: { sessionId }, orderBy: { slug: "asc" },
+    where: { sessionId },
+    orderBy: [{ isCustom: "asc" }, { slug: "asc" }],
     include: { reputation: { select: { agentId: true, runId: true, delta: true, decision: true } } },
   });
   return agents.map(agent => publicProfile(agent));
 }
+
 export async function listAgents(sessionId: string) {
   // Only safe fields mapped by publicProfile reach the client. Encrypted keys never leave the DAL.
   return db().$transaction(tx => loadProfiles(tx, sessionId));
 }
-export async function listRuns(sessionId: string) {
-  return db().run.findMany({ where: { sessionId }, orderBy: { createdAt: "desc" }, take: 100,
-    select: { id: true, state: true, version: true, mode: true, scenario: true, depth: true, reviewedAt: true, threshold: true, createdAt: true, cancelledAt: true } });
+
+export const createAgentInputSchema = z.object({
+  name: z.string().trim().min(2).max(48),
+  roleTitle: z.string().trim().min(2).max(48).default("Custom Specialist"),
+  description: z.string().trim().max(240).default(""),
+  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#47B5B8"),
+  capabilities: z.array(z.enum(ALL_CAPABILITIES as unknown as [Capability, ...Capability[]])).min(1).max(6),
+  permissions: z.array(z.enum(ALL_PERMISSIONS as unknown as [Permission, ...Permission[]])).min(1).max(6),
+}).strict();
+
+export const updateAgentInputSchema = z.object({
+  name: z.string().trim().min(2).max(48).optional(),
+  roleTitle: z.string().trim().min(2).max(48).optional(),
+  description: z.string().trim().max(240).optional(),
+  accentColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).optional(),
+  capabilities: z.array(z.enum(ALL_CAPABILITIES as unknown as [Capability, ...Capability[]])).min(1).max(6).optional(),
+  permissions: z.array(z.enum(ALL_PERMISSIONS as unknown as [Permission, ...Permission[]])).min(1).max(6).optional(),
+  enabled: z.boolean().optional(),
+}).strict();
+
+export async function createCustomAgent(sessionId: string, raw: z.infer<typeof createAgentInputSchema>) {
+  const input = createAgentInputSchema.parse(raw);
+  const config = requireBackendConfig();
+  await db().$transaction(async tx => {
+    await lockActiveSession(tx, sessionId);
+    const count = await tx.agent.count({ where: { sessionId } });
+    if (count >= 20) throw new ApiError(429, "agent_limit_reached");
+    const agentId = randomUUID();
+    const pair = generateKeyPairSync("ed25519");
+    const slugBase = input.name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 18) || "agent";
+    const slug = `${slugBase}-${agentId.slice(0, 6)}`;
+    await tx.agent.create({
+      data: {
+        id: agentId,
+        sessionId,
+        slug,
+        name: input.name,
+        ownerLabel: "Workspace User",
+        roleTitle: input.roleTitle,
+        description: input.description,
+        accentColor: input.accentColor,
+        isCustom: true,
+        capabilities: [...new Set(input.capabilities)],
+        permissions: [...new Set(input.permissions)],
+        enabled: true,
+        publicKey: pair.publicKey.export({ type: "spki", format: "pem" }).toString(),
+        encryptedKey: encryptKey(pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(), sessionId + ":" + agentId, config.keySecret),
+      },
+    });
+  });
+  return listAgents(sessionId);
 }
+
+export async function provisionOrbitAgent(sessionId: string) {
+  const config = requireBackendConfig();
+  await db().$transaction(async tx => {
+    await lockActiveSession(tx, sessionId);
+    const exists = await tx.agent.findFirst({ where: { sessionId, slug: orbitTemplate.slug }, select: { id: true } });
+    if (exists) return;
+    const agentId = randomUUID();
+    const pair = generateKeyPairSync("ed25519");
+    await tx.agent.create({
+      data: {
+        id: agentId,
+        sessionId,
+        slug: orbitTemplate.slug,
+        name: orbitTemplate.name,
+        ownerLabel: orbitTemplate.ownerLabel,
+        roleTitle: orbitTemplate.roleTitle,
+        description: orbitTemplate.description,
+        accentColor: orbitTemplate.accentColor,
+        isCustom: true,
+        capabilities: [...orbitTemplate.capabilities],
+        permissions: [...orbitTemplate.permissions],
+        enabled: true,
+        publicKey: pair.publicKey.export({ type: "spki", format: "pem" }).toString(),
+        encryptedKey: encryptKey(pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(), sessionId + ":" + agentId, config.keySecret),
+      },
+    });
+  });
+  return listAgents(sessionId);
+}
+
+export async function updateCustomAgent(sessionId: string, agentId: string, raw: z.infer<typeof updateAgentInputSchema>) {
+  const input = updateAgentInputSchema.parse(raw);
+  await db().$transaction(async tx => {
+    await lockActiveSession(tx, sessionId);
+    if (await tx.run.count({ where: { sessionId, state: { in: activeStates } } })) throw new ApiError(409, "active_run_exists");
+    const existing = await tx.agent.findFirst({ where: { id: agentId, sessionId } });
+    if (!existing) throw new ApiError(404, "agent_not_found");
+    if (!existing.isCustom && (input.name || input.capabilities || input.permissions)) {
+      throw new ApiError(403, "core_agent_profile_locked");
+    }
+    await tx.agent.update({
+      where: { id: agentId },
+      data: {
+        ...(input.name !== undefined ? { name: input.name } : {}),
+        ...(input.roleTitle !== undefined ? { roleTitle: input.roleTitle } : {}),
+        ...(input.description !== undefined ? { description: input.description } : {}),
+        ...(input.accentColor !== undefined ? { accentColor: input.accentColor } : {}),
+        ...(input.capabilities !== undefined ? { capabilities: [...new Set(input.capabilities)] } : {}),
+        ...(input.permissions !== undefined ? { permissions: [...new Set(input.permissions)] } : {}),
+        ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+      },
+    });
+  });
+  return listAgents(sessionId);
+}
+
+export async function listRuns(sessionId: string) {
+  return db().run.findMany({
+    where: { sessionId },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+    select: {
+      id: true,
+      state: true,
+      version: true,
+      mode: true,
+      scenario: true,
+      fixtureVersion: true,
+      missionType: true,
+      objective: true,
+      executionMode: true,
+      approvalRequired: true,
+      approvalState: true,
+      pausedAt: true,
+      depth: true,
+      reviewedAt: true,
+      threshold: true,
+      createdAt: true,
+      cancelledAt: true,
+    },
+  });
+}
+
 const detailSelect = {
-  id: true, state: true, version: true, fixtureVersion: true, sourceRows:true,sourceDigest:true, mode: true, scenario: true, depth: true, reviewedAt: true, liveAttempts: true, threshold: true, report: true, verification: true, discovery: true, createdAt: true, cancelledAt: true,
-  assignments: { select: { role: true, reason: true, agentId: true, agent: { select: { name: true, slug: true } } } },
+  id: true,
+  state: true,
+  version: true,
+  fixtureVersion: true,
+  sourceRows: true,
+  sourceDigest: true,
+  objective: true,
+  missionType: true,
+  missionInput: true,
+  missionPlan: true,
+  artifact: true,
+  traceId: true,
+  executionMode: true,
+  approvalRequired: true,
+  approvalState: true,
+  pausedAt: true,
+  tokenUsage: true,
+  mode: true,
+  scenario: true,
+  depth: true,
+  reviewedAt: true,
+  liveAttempts: true,
+  threshold: true,
+  report: true,
+  verification: true,
+  discovery: true,
+  createdAt: true,
+  cancelledAt: true,
+  assignments: { select: { role: true, reason: true, agentId: true, agent: { select: { name: true, slug: true, accentColor: true, roleTitle: true } } } },
   events: { orderBy: { sequence: "asc" as const }, select: { id: true, sequence: true, kind: true, agentId: true, reason: true, accepted: true, envelope: true, evidence: true, createdAt: true } },
   reputation: { select: { agentId: true, delta: true, decision: true } },
   reviews: { select: { authorId: true, targetId: true, rating: true } },
+  qaEntries: { orderBy: { createdAt: "asc" as const }, select: { id: true, question: true, answer: true, source: true, grounded: true, mode: true, createdAt: true } },
 } satisfies Prisma.RunSelect;
+
 export async function getRun(sessionId: string, runId: string) {
   const run = await db().run.findFirst({ where: { id: runId, sessionId }, select: detailSelect });
   if (!run) throw new ApiError(404, "run_not_found");
@@ -64,25 +267,38 @@ export async function getRun(sessionId: string, runId: string) {
 type Event = { kind: string; reason: string; accepted: boolean; agentId?: string; evidence?: Prisma.InputJsonValue; envelope?: Prisma.InputJsonValue };
 async function logEvent(tx: Prisma.TransactionClient, run: Pick<Run, "id" | "sessionId">, event: Event) {
   const sequence = await tx.actionEvent.count({ where: { sessionId: run.sessionId, runId: run.id } }) + 1;
-  await tx.actionEvent.create({ data: { ...event, sessionId: run.sessionId, runId: run.id, sequence } });
+  await tx.actionEvent.create({ data: { ...event, sessionId: run.sessionId, runId: run.id, sequence, reason: event.reason.slice(0, 200) } });
 }
-async function assignedAgent(tx: Prisma.TransactionClient, run: Run, role: "PLANNER" | "ANALYST" | "VERIFIER", permission: Permission) {
+
+async function assignedAgent(tx: Prisma.TransactionClient, run: Run, role: "PLANNER" | "ANALYST" | "VERIFIER", permission?: Permission) {
   const assignment = await tx.assignment.findFirst({ where: { sessionId: run.sessionId, runId: run.id, role }, include: { agent: true } });
-  if (!assignment?.agent.enabled || !permissionSchema.parse(assignment.agent.permissions).includes(permission)) throw new ApiError(409, "assigned_agent_ineligible");
+  if (!assignment?.agent.enabled) throw new ApiError(409, "assigned_agent_ineligible");
+  if (permission && !permissionSchema.parse(assignment.agent.permissions).includes(permission)) throw new ApiError(409, "assigned_agent_ineligible");
   return assignment.agent;
 }
+
 type SignedAction = "delegate" | "submit_report" | "verify_report" | "review";
 type SignedEnvelope = ReturnType<typeof signEnvelope>;
+
 function makeEnvelope(run: Run, agent: Agent, action: SignedAction, payload: Prisma.InputJsonValue, signer = agent): SignedEnvelope {
   if (agent.sessionId !== run.sessionId || signer.sessionId !== run.sessionId) throw new ApiError(403, "scope_mismatch");
   const privateKey = createPrivateKey(decryptKey(signer.encryptedKey, run.sessionId + ":" + signer.id, requireBackendConfig().keySecret));
   const now = Date.now();
   return signEnvelope({ agentId: agent.id, runId: run.id, scopeId: run.sessionId, action, nonce: randomUUID(), issuedAt: now, expiresAt: now + 60_000 }, payload, privateKey);
 }
+
 // Shared transaction-scoped signature and replay boundary. Failed signatures are
 // deliberately unattributed. A cryptographically valid review still needs eligibility.
-async function acceptEnvelope(tx: Prisma.TransactionClient, run: Run, expected: Agent, action: SignedAction, payload: Prisma.InputJsonValue,
-  signed: SignedEnvelope, kind: string, reason: string) {
+async function acceptEnvelope(
+  tx: Prisma.TransactionClient,
+  run: Run,
+  expected: Agent,
+  action: SignedAction,
+  payload: Prisma.InputJsonValue,
+  signed: SignedEnvelope,
+  kind: string,
+  reason: string,
+) {
   const checked = verifyEnvelope(signed, payload, { agentId: expected.id, runId: run.id, scopeId: run.sessionId, action, publicKey: createPublicKey(expected.publicKey), now: Date.now() });
   if (!checked.ok) {
     await logEvent(tx, run, { kind, accepted: false, reason: checked.reason, envelope: signed, evidence: { payload, check: checked.reason } });
@@ -96,27 +312,49 @@ async function acceptEnvelope(tx: Prisma.TransactionClient, run: Run, expected: 
   await logEvent(tx, run, { agentId: expected.id, kind, accepted: true, reason, envelope: signed, evidence: payload });
   return { ok: true as const };
 }
-async function signedAction(tx: Prisma.TransactionClient, run: Run, role: "PLANNER" | "ANALYST" | "VERIFIER", permission: Permission,
-  action: Exclude<SignedAction, "review">, payload: Prisma.InputJsonValue, reason: string) {
+
+async function signedAction(
+  tx: Prisma.TransactionClient,
+  run: Run,
+  role: "PLANNER" | "ANALYST" | "VERIFIER",
+  permission: Permission | undefined,
+  action: Exclude<SignedAction, "review">,
+  payload: Prisma.InputJsonValue,
+  reason: string,
+) {
   if (!activeStates.includes(run.state)) throw new ApiError(409, "terminal_run");
   const agent = await assignedAgent(tx, run, role, permission);
   const accepted = await acceptEnvelope(tx, run, agent, action, payload, makeEnvelope(run, agent, action, payload), action, reason);
   if (!accepted.ok) throw new ApiError(409, "signature_invalid");
   return agent;
 }
+
 async function ensureAttackActors(tx: Prisma.TransactionClient, sessionId: string) {
   const existing = await tx.agent.findMany({ where: { sessionId, slug: { in: ["sybil-a", "sybil-b"] } } });
   for (const [slug, name] of [["sybil-a", "Sybil A"], ["sybil-b", "Sybil B"]]) {
     if (existing.some(agent => agent.slug === slug)) continue;
     const id = randomUUID();
     const pair = generateKeyPairSync("ed25519");
-    existing.push(await tx.agent.create({ data: { id, sessionId, slug, name, ownerLabel: "Synthetic attack owner", capabilities: [], permissions: [], enabled: true,
-      publicKey: pair.publicKey.export({ type: "spki", format: "pem" }).toString(),
-      encryptedKey: encryptKey(pair.privateKey.export({type:"pkcs8",format:"pem"}).toString(), sessionId + ":" + id, requireBackendConfig().keySecret),
-    } }));
+    existing.push(await tx.agent.create({
+      data: {
+        id,
+        sessionId,
+        slug,
+        name,
+        ownerLabel: "Synthetic attack owner",
+        roleTitle: "Attack Probe Identity",
+        accentColor: "#8C939A",
+        capabilities: [],
+        permissions: [],
+        enabled: true,
+        publicKey: pair.publicKey.export({ type: "spki", format: "pem" }).toString(),
+        encryptedKey: encryptKey(pair.privateKey.export({ type: "pkcs8", format: "pem" }).toString(), sessionId + ":" + id, requireBackendConfig().keySecret),
+      },
+    }));
   }
   return existing;
 }
+
 async function signedReview(tx: Prisma.TransactionClient, run: Run, author: Agent, target: Agent, rating: number) {
   const payload = { targetId: target.id, rating };
   const envelope = makeEnvelope(run, author, "review", payload);
@@ -124,9 +362,15 @@ async function signedReview(tx: Prisma.TransactionClient, run: Run, author: Agen
   if (!authenticated.ok) return authenticated;
   const credits = await tx.reputationEvent.findMany({ where: { sessionId: run.sessionId, runId: run.id, decision: "verified_contributor", delta: 5 }, select: { agentId: true } });
   const existing = await tx.review.findFirst({ where: { sessionId: run.sessionId, runId: run.id, authorId: author.id, targetId: target.id } });
-  const decision = reviewEligibility({ authorId: author.id, targetId: target.id, authorOwner: author.ownerLabel, targetOwner: target.ownerLabel,
+  const decision = reviewEligibility({
+    authorId: author.id,
+    targetId: target.id,
+    authorOwner: author.ownerLabel,
+    targetOwner: target.ownerLabel,
     verified: run.state === "COMPLETED" && run.verification !== null && typeof run.verification === "object" && "pass" in run.verification && run.verification.pass === true,
-    contributors: credits.map(credit => credit.agentId), existing: !!existing });
+    contributors: credits.map(credit => credit.agentId),
+    existing: !!existing,
+  });
   if (decision.ok && author.enabled && target.enabled) {
     await tx.review.create({ data: { sessionId: run.sessionId, runId: run.id, authorId: author.id, targetId: target.id, rating } });
     await logEvent(tx, run, { agentId: author.id, kind: "review_decision", accepted: true, reason: "Verified shared work; feedback stored with zero score impact", evidence: payload });
@@ -136,6 +380,7 @@ async function signedReview(tx: Prisma.TransactionClient, run: Run, author: Agen
   await logEvent(tx, run, { agentId: author.id, kind: "review_decision", accepted: false, reason, evidence: payload });
   return { ok: false as const, reason };
 }
+
 async function attackResult(tx: Prisma.TransactionClient, run: Run, scenario: AttackEvidence["scenario"], before: Awaited<ReturnType<typeof loadProfiles>>, checks: AttackEvidence["checks"]) {
   const after = await loadProfiles(tx, run.sessionId);
   const scores = before.map(agent => ({ agentId: agent.id, name: agent.name, before: agent.reputation, after: after.find(next => next.id === agent.id)?.reputation ?? agent.reputation }));
@@ -143,6 +388,7 @@ async function attackResult(tx: Prisma.TransactionClient, run: Run, scenario: At
   await logEvent(tx, run, { kind: "attack_result", accepted: evidence.passed, reason: evidence.passed ? "Expected security checks passed" : "Unexpected security outcome; no further execution", evidence });
   return evidence.passed;
 }
+
 async function impersonationProbe(tx: Prisma.TransactionClient, run: Run) {
   const before = await loadProfiles(tx, run.sessionId);
   const analyst = await assignedAgent(tx, run, "ANALYST", "attendance:read");
@@ -154,59 +400,183 @@ async function impersonationProbe(tx: Prisma.TransactionClient, run: Run) {
   const replay = await acceptEnvelope(tx, run, analyst, "submit_report", report, genuine, "replay_probe", "Unexpected replay acceptance");
   const unchanged = (await loadProfiles(tx, run.sessionId)).every(agent => before.find(old => old.id === agent.id)?.reputation === agent.reputation);
   return attackResult(tx, run, "impersonation", before, [
-    {label:"Forged identity rejected by registered public key",pass:!forged.ok && forged.reason === "bad_signature"},
-    {label:"Genuine signature verified once",pass:first.ok},
-    {label:"Duplicate nonce blocked in database",pass:!replay.ok && replay.reason === "replay"},
-    {label:"No reputation change or report publication",pass: unchanged && run.report === null},
+    { label: "Forged identity rejected by registered public key", pass: !forged.ok && forged.reason === "bad_signature" },
+    { label: "Genuine signature verified once", pass: first.ok },
+    { label: "Duplicate nonce blocked in database", pass: !replay.ok && replay.reason === "replay" },
+    { label: "No reputation change or report publication", pass: unchanged && run.report === null },
   ]);
 }
+
 async function fakeReviewProbe(tx: Prisma.TransactionClient, run: Run) {
   const before = await loadProfiles(tx, run.sessionId);
-  const actors = await tx.agent.findMany({ where: { sessionId: run.sessionId, slug: { in: ["sybil-a", "sybil-b"] } }, orderBy: {slug:"asc"} });
+  const actors = await tx.agent.findMany({ where: { sessionId: run.sessionId, slug: { in: ["sybil-a", "sybil-b"] } }, orderBy: { slug: "asc" } });
   const target = await assignedAgent(tx, run, "ANALYST", "attendance:read");
   const reviews = [];
   for (const actor of actors) reviews.push(await signedReview(tx, run, actor, target, 5));
-  // Sequential additional cases; no review can increase a score.
   const self = await signedReview(tx, run, target, target, 5);
   const sameOwner = actors.length === 2 ? await signedReview(tx, run, actors[0], actors[1], 5) : null;
   const count = await tx.review.count({ where: { sessionId: run.sessionId, runId: run.id } });
   const unchanged = (await loadProfiles(tx, run.sessionId)).every(agent => before.find(old => old.id === agent.id)?.reputation === agent.reputation);
   return attackResult(tx, run, "fake-reviews", before, [
-    {label:"Two authenticated unearned reviews rejected",pass:reviews.length === 2 && reviews.every(result => !result.ok && result.reason === "unverified_run")},
-    {label:"Self review rejected",pass:!self.ok && self.reason === "self_review"},
-    {label:"Same-owner review rejected",pass:!!sameOwner && !sameOwner.ok && sameOwner.reason === "same_owner"},
-    {label:"Zero review records created and scores unchanged",pass:count === 0 && unchanged},
+    { label: "Two authenticated unearned reviews rejected", pass: reviews.length === 2 && reviews.every(result => !result.ok && result.reason === "unverified_run") },
+    { label: "Self review rejected", pass: !self.ok && self.reason === "self_review" },
+    { label: "Same-owner review rejected", pass: !!sameOwner && !sameOwner.ok && sameOwner.reason === "same_owner" },
+    { label: "Zero review records created and scores unchanged", pass: count === 0 && unchanged },
   ]);
 }
-function digestRows(rows:readonly AttendanceRow[]) {
-  return createHash("sha256").update(JSON.stringify(rows.map(row=>[row.id,row.attended,row.eligible]))).digest("hex");
+
+function digestRows(rows: readonly AttendanceRow[]) {
+  return createHash("sha256").update(JSON.stringify(rows.map(row => [row.id, row.attended, row.eligible]))).digest("hex");
 }
-function runRows(run:Run){
-  const rows=getSourceRows(run,attendanceFixture,fixtureVersion);
-  if(run.fixtureVersion===customerDatasetVersion&&digestRows(rows)!==run.sourceDigest)throw new ApiError(409,"source_integrity_failed");
+
+function runRows(run: Run) {
+  const rows = getSourceRows(run, attendanceFixture, fixtureVersion);
+  if (run.fixtureVersion === customerDatasetVersion && digestRows(rows) !== run.sourceDigest) throw new ApiError(409, "source_integrity_failed");
   return rows;
 }
+
+// =============================================================================
+// Create attendance / Attack Lab mission (100% backward compatible)
+// =============================================================================
 export async function createRun(sessionId: string, options: MissionInput = missionInputSchema.parse({})) {
-  const { scenario, mode, threshold, depth,sourceRows } = missionInputSchema.parse(options);
-  if (mode === "live" && !liveConfig(process.env)) throw new ApiError(503, "live_not_enabled");
+  const { scenario, mode, threshold, depth, sourceRows } = missionInputSchema.parse(options);
+  if (mode === "live" && !(await resolveEffectiveGroq(sessionId)) && !liveConfig(process.env)) {
+    throw new ApiError(503, "live_not_enabled");
+  }
   const runId = await db().$transaction(async tx => {
     await lockActiveSession(tx, sessionId);
-    const account=await tx.demoAccount.findUnique({where:{sessionId},select:{kind:true}});
-    const product=account?.kind==="product";
-    if(product&&scenario!=="normal")throw new ApiError(403,"security_tests_in_demo_only");
-    if(product&&!sourceRows)throw new ApiError(400,"customer_data_required");
-    if(!product&&sourceRows)throw new ApiError(403,"customer_account_required");
+    const account = await tx.demoAccount.findUnique({ where: { sessionId }, select: { kind: true } });
+    const product = account?.kind === "product";
+    if (product && scenario !== "normal") throw new ApiError(403, "security_tests_in_demo_only");
+    if (product && !sourceRows) throw new ApiError(400, "customer_data_required");
+    if (!product && sourceRows) throw new ApiError(403, "customer_account_required");
     if (await tx.run.count({ where: { sessionId, state: { in: activeStates } } })) throw new ApiError(409, "active_run_exists");
-    if (mode === "live" && await tx.run.count({ where: {sessionId, mode:"live",...(product?{createdAt:{gte:new Date(Date.now()-86400000)}}:{})} }) >= 3) throw new ApiError(429, "live_quota_reached");
-    if(product){
-      if(await tx.run.count({where:{sessionId,createdAt:{gte:new Date(Date.now()-86400000)}}})>=15||await tx.run.count({where:{sessionId}})>=200)throw new ApiError(429,"run_quota_reached");
-    }else{
+    if (mode === "live" && await tx.run.count({ where: { sessionId, mode: "live", ...(product ? { createdAt: { gte: new Date(Date.now() - 86400000) } } : {}) } }) >= 3) {
+      throw new ApiError(429, "live_quota_reached");
+    }
+    if (product) {
+      if (await tx.run.count({ where: { sessionId, createdAt: { gte: new Date(Date.now() - 86400000) } } }) >= 20 || await tx.run.count({ where: { sessionId } }) >= 200) {
+        throw new ApiError(429, "run_quota_reached");
+      }
+    } else {
       const reserved = await tx.demoSession.updateMany({ where: { id: sessionId, runCount: { lt: 10 } }, data: { runCount: { increment: 1 } } });
       if (reserved.count !== 1) throw new ApiError(429, "run_quota_reached");
     }
     if (scenario === "impersonation" || scenario === "fake-reviews") await ensureAttackActors(tx, sessionId);
-    const run = await tx.run.create({ data: { sessionId, fixtureVersion:sourceRows?customerDatasetVersion:fixtureVersion, mode, scenario, threshold, depth,...(sourceRows?{sourceRows,sourceDigest:digestRows(sourceRows)}:{}) } });
-    await logEvent(tx, run, { kind: "mission_created", reason: scenario === "normal" ? (sourceRows?"Customer attendance snapshot accepted":"Synthetic attendance mission accepted") : "Isolated security scenario accepted", accepted: true, evidence: {scenario, mode, threshold, depth,source:run.fixtureVersion,...(run.sourceDigest?{sourceDigest:run.sourceDigest}:{})} });
+    const run = await tx.run.create({
+      data: {
+        sessionId,
+        fixtureVersion: sourceRows ? customerDatasetVersion : fixtureVersion,
+        missionType: "attendance",
+        objective: scenario === "normal" ? `Analyze attendance records below ${threshold}% threshold` : `Security scenario: ${scenario}`,
+        traceId: randomUUID(),
+        executionMode: depth === "thorough" ? "thorough" : "balanced",
+        mode,
+        scenario,
+        threshold,
+        depth,
+        ...(sourceRows ? { sourceRows, sourceDigest: digestRows(sourceRows) } : {}),
+      },
+    });
+    await logEvent(tx, run, {
+      kind: "mission_created",
+      reason: scenario === "normal" ? (sourceRows ? "Customer attendance snapshot accepted" : "Synthetic attendance mission accepted") : "Isolated security scenario accepted",
+      accepted: true,
+      evidence: { scenario, mode, threshold, depth, source: run.fixtureVersion, ...(run.sourceDigest ? { sourceDigest: run.sourceDigest } : {}) },
+    });
+    return run.id;
+  });
+  return getRun(sessionId, runId);
+}
+
+// =============================================================================
+// Create general-purpose mission (domain-independent!)
+// =============================================================================
+export async function createGeneralMission(sessionId: string, raw: GeneralMissionInput) {
+  const input = generalMissionInputSchema.parse(raw);
+  const planned = planMissionObjective({
+    objective: input.objective,
+    missionType: input.missionType,
+    deliverableFormat: input.deliverableFormat,
+    documents: input.documents,
+    connectionIds: input.connectionIds,
+    approvalRequired: input.approvalRequired,
+  });
+  if (!planned.ok) {
+    throw new ApiError(400, planned.reason);
+  }
+  const plan = planned.plan;
+  const budget = executionBudgets[input.executionMode];
+  const depth = input.depth ?? budget.verificationDepth;
+
+  if (input.mode === "live") {
+    const groq = await resolveEffectiveGroq(sessionId);
+    if (!groq) throw new ApiError(503, "live_not_enabled");
+    if (!input.externalConsent) throw new ApiError(400, "external_consent_required");
+  }
+
+  const runId = await db().$transaction(async tx => {
+    await lockActiveSession(tx, sessionId);
+    const account = await tx.demoAccount.findUnique({ where: { sessionId }, select: { kind: true } });
+    const product = account?.kind === "product";
+    if (await tx.run.count({ where: { sessionId, state: { in: activeStates } } })) throw new ApiError(409, "active_run_exists");
+
+    if (input.connectionIds.length > 0) {
+      const conns = await tx.connection.findMany({
+        where: { id: { in: input.connectionIds }, sessionId, enabled: true, authorizedForMissions: true },
+        select: { id: true },
+      });
+      if (conns.length !== input.connectionIds.length) {
+        throw new ApiError(403, "connection_not_authorized");
+      }
+    }
+
+    if (product) {
+      if (input.mode === "live" && await tx.run.count({ where: { sessionId, mode: "live", createdAt: { gte: new Date(Date.now() - 86400000) } } }) >= 10) {
+        throw new ApiError(429, "live_quota_reached");
+      }
+      if (await tx.run.count({ where: { sessionId, createdAt: { gte: new Date(Date.now() - 86400000) } } }) >= 30 || await tx.run.count({ where: { sessionId } }) >= 200) {
+        throw new ApiError(429, "run_quota_reached");
+      }
+    } else {
+      const reserved = await tx.demoSession.updateMany({ where: { id: sessionId, runCount: { lt: 10 } }, data: { runCount: { increment: 1 } } });
+      if (reserved.count !== 1) throw new ApiError(429, "run_quota_reached");
+    }
+
+    const traceId = randomUUID();
+    const run = await tx.run.create({
+      data: {
+        sessionId,
+        fixtureVersion: GENERAL_MISSION_VERSION,
+        objective: input.objective,
+        missionType: plan.missionType,
+        missionInput: input as unknown as Prisma.InputJsonValue,
+        missionPlan: plan as unknown as Prisma.InputJsonValue,
+        traceId,
+        executionMode: input.executionMode,
+        approvalRequired: plan.approvalRequired,
+        approvalState: plan.approvalRequired ? "pending" : null,
+        mode: input.mode,
+        scenario: "normal",
+        threshold: input.threshold ?? 75,
+        depth,
+      },
+    });
+    await logEvent(tx, run, {
+      kind: "mission_created",
+      reason: `Mission planned (${plan.missionType}) · ${plan.allowedTools.length} tool(s) authorized`,
+      accepted: true,
+      evidence: {
+        traceId,
+        missionType: plan.missionType,
+        executionMode: input.executionMode,
+        mode: input.mode,
+        inputDigest: plan.inputDigest,
+        approvalRequired: plan.approvalRequired,
+        documents: input.documents.map(d => ({ name: d.name, kind: d.kind, rows: d.rows?.length ?? 0 })),
+        connections: input.connectionIds.length,
+      },
+    });
     return run.id;
   });
   return getRun(sessionId, runId);
@@ -216,8 +586,20 @@ function domainProfile(profile: Awaited<ReturnType<typeof loadProfiles>>[number]
   return { ...profile, scopeId };
 }
 
-type Lease = { id: string; version: number; threshold: number; config: LiveConfig;rows:AttendanceRow[] };
-async function acquireLiveLease(tx: Prisma.TransactionClient, run: Run): Promise<Lease | null> {
+type LegacyLease = { kind: "legacy"; id: string; version: number; threshold: number; config: LiveConfig; rows: AttendanceRow[] };
+type GeneralLease = {
+  kind: "general";
+  id: string;
+  version: number;
+  apiKey: string;
+  model: SupportedGroqModel;
+  plan: MissionPlan;
+  input: GeneralMissionInput;
+  documents: MissionDocument[];
+};
+type AnyLease = LegacyLease | GeneralLease;
+
+async function acquireLiveLease(tx: Prisma.TransactionClient, run: Run): Promise<LegacyLease | null> {
   if (run.leaseId && run.leaseUntil && run.leaseUntil > new Date()) throw new ApiError(409, "run_busy");
   const config = liveConfig(process.env);
   if (run.liveAttempts > 0 || !config) {
@@ -229,42 +611,349 @@ async function acquireLiveLease(tx: Prisma.TransactionClient, run: Run): Promise
   const quota = await tx.$queryRaw<{ counter: number }[]>`
     INSERT INTO "meshmind"."QuotaWindow" ("scope", "windowAt", "counter") VALUES ('groq-live', ${windowAt}, 1)
     ON CONFLICT ("scope", "windowAt") DO UPDATE SET "counter" = "QuotaWindow"."counter" + 1
-    WHERE "QuotaWindow"."counter" < 12 RETURNING "counter"`;
+    WHERE "QuotaWindow"."counter" < 24 RETURNING "counter"`;
   if (!quota.length) {
     await logEvent(tx, run, { kind: "provider_failure", accepted: false, reason: "Global hourly inference limit reached" });
     await tx.run.update({ where: { id: run.id }, data: { state: "FAILED", version: { increment: 1 } } });
     return null;
   }
   const id = randomUUID();
-  await tx.run.update({ where: {id:run.id}, data:{leaseId:id, leaseUntil:new Date(Date.now()+30_000), liveAttempts:1, version:{increment:1}} });
+  await tx.run.update({ where: { id: run.id }, data: { leaseId: id, leaseUntil: new Date(Date.now() + 30_000), liveAttempts: 1, version: { increment: 1 } } });
   await logEvent(tx, run, { kind: "inference_started", accepted: true, reason: "Bounded live analyst inference reserved", evidence: { model: config.model, attempt: 1 } });
-  return { id, threshold:run.threshold, version:run.version+1, config,rows:runRows(run) };
+  return { kind: "legacy", id, threshold: run.threshold, version: run.version + 1, config, rows: runRows(run) };
 }
-async function finishLive(sessionId: string, runId: string, lease: Lease, result: LiveResult) {
+
+async function finishLiveLegacy(sessionId: string, runId: string, lease: LegacyLease, result: LiveResult) {
   await db().$transaction(async tx => {
     await lockActiveSession(tx, sessionId);
-    const run = await tx.run.findFirst({ where:{ id:runId, sessionId } });
-    // A stop, another version, session expiry or expired lease wins. Never publish or credit late output.
+    const run = await tx.run.findFirst({ where: { id: runId, sessionId } });
     if (!run || run.state !== "ANALYZING" || run.version !== lease.version || run.leaseId !== lease.id) return;
     const expired = !run.leaseUntil || run.leaseUntil <= new Date();
     if (expired || !result.ok) {
-      await logEvent(tx, run, { kind:"provider_failure", accepted:false, reason:expired ? "Inference lease expired" : !result.ok ? result.reason : "provider_failure" });
-      await tx.run.update({where:{id:run.id},data:{state:"FAILED",version:{increment:1},leaseId:null,leaseUntil:null}});
+      await logEvent(tx, run, { kind: "provider_failure", accepted: false, reason: expired ? "Inference lease expired" : !result.ok ? result.reason : "provider_failure" });
+      await tx.run.update({ where: { id: run.id }, data: { state: "FAILED", version: { increment: 1 }, leaseId: null, leaseUntil: null } });
       return;
     }
     await signedAction(tx, run, "ANALYST", "attendance:read", "submit_report", result.report, "Live Groq analyst returned signed structured report");
-    await logEvent(tx, run, { kind:"inference_finished", accepted:true, reason:"Structured model output validated; independent verification pending", evidence:{model:result.model,durationMs:result.durationMs} });
-    await tx.run.update({where:{id:run.id},data:{state:"VERIFYING",report:result.report,version:{increment:1},leaseId:null,leaseUntil:null}});
+    await logEvent(tx, run, { kind: "inference_finished", accepted: true, reason: "Structured model output validated; independent verification pending", evidence: { model: result.model, durationMs: result.durationMs } });
+    await tx.run.update({ where: { id: run.id }, data: { state: "VERIFYING", report: result.report, version: { increment: 1 }, leaseId: null, leaseUntil: null } });
   });
 }
+
+async function finishLiveGeneral(
+  sessionId: string,
+  runId: string,
+  lease: GeneralLease,
+  artifact: MissionArtifact | null,
+  tokenUsage: Prisma.InputJsonValue | null,
+  failureReason?: string,
+) {
+  await db().$transaction(async tx => {
+    await lockActiveSession(tx, sessionId);
+    const run = await tx.run.findFirst({ where: { id: runId, sessionId } });
+    if (!run || run.state !== "ANALYZING" || run.version !== lease.version || run.leaseId !== lease.id) return;
+    const expired = !run.leaseUntil || run.leaseUntil <= new Date();
+    if (expired || !artifact) {
+      await logEvent(tx, run, { kind: "provider_failure", accepted: false, reason: expired ? "Inference lease expired" : (failureReason ?? "provider_failure") });
+      await tx.run.update({ where: { id: run.id }, data: { state: "FAILED", version: { increment: 1 }, leaseId: null, leaseUntil: null } });
+      return;
+    }
+    await signedAction(
+      tx,
+      run,
+      "ANALYST",
+      lease.plan.specialistPermission,
+      "submit_report",
+      { inputDigest: lease.plan.inputDigest, missionType: artifact.missionType, summary: artifact.summary.slice(0, 400), toolCount: artifact.toolTrace.length },
+      "Live Groq tool-calling specialist signed mission artifact",
+    );
+    await logEvent(tx, run, {
+      kind: "inference_finished",
+      accepted: true,
+      reason: `Groq tool loop completed (${lease.model}); independent verification pending`,
+      evidence: { model: lease.model, usage: tokenUsage },
+    });
+    const updatedPlan: MissionPlan = {
+      ...lease.plan,
+      steps: lease.plan.steps.map(s => (s.id === "step-execute" || s.id === "step-fetch" ? { ...s, status: "completed" as const } : s)),
+    };
+    await tx.run.update({
+      where: { id: run.id },
+      data: {
+        state: "VERIFYING",
+        artifact: artifact as unknown as Prisma.InputJsonValue,
+        missionPlan: updatedPlan as unknown as Prisma.InputJsonValue,
+        ...(tokenUsage ? { tokenUsage } : {}),
+        version: { increment: 1 },
+        leaseId: null,
+        leaseUntil: null,
+      },
+    });
+  });
+}
+
+async function advanceGeneralStep(sessionId: string, run: Run, expectedVersion: number): Promise<GeneralLease | null> {
+  const input = generalMissionInputSchema.parse(run.missionInput);
+  const plan = run.missionPlan as unknown as MissionPlan;
+  const documents = z.array(missionDocumentSchema).parse(input.documents);
+
+  return db().$transaction(async tx => {
+    await lockActiveSession(tx, sessionId);
+    const fresh = await tx.run.findFirst({ where: { id: run.id, sessionId } });
+    if (!fresh) throw new ApiError(404, "run_not_found");
+    if (!activeStates.includes(fresh.state)) throw new ApiError(409, "terminal_run");
+    if (fresh.version !== expectedVersion) throw new ApiError(409, "stale_version");
+    if (fresh.pausedAt) throw new ApiError(409, "run_paused");
+
+    let patch: Prisma.RunUpdateManyMutationInput = {};
+
+    switch (fresh.state) {
+      case "QUEUED": {
+        await logEvent(tx, fresh, { kind: "discovery_started", accepted: true, reason: `Discovering agents for ${plan.requiredCapabilities.join(", ")}` });
+        patch = { state: "DISCOVERING" };
+        break;
+      }
+      case "DISCOVERING": {
+        const registry = (await loadProfiles(tx, sessionId)).map(p => domainProfile(p, sessionId));
+        const team = discoverMissionTeam(registry, sessionId, plan.specialistCapability, plan.specialistPermission);
+        if (!team.planner || !team.specialist.selected || !team.verifier.selected) {
+          await logEvent(tx, fresh, {
+            kind: "no_eligible_team",
+            accepted: false,
+            reason: `Missing eligible agent for capability ${plan.specialistCapability} / permission ${plan.specialistPermission}`,
+          });
+          patch = { state: "FAILED" };
+          break;
+        }
+        const assignments = [
+          { agentId: team.planner.id, role: "PLANNER" as const, reason: "Eligible planner capability & mission:plan permission" },
+          { agentId: team.specialist.selected.id, role: "ANALYST" as const, reason: `Highest-ranked eligible specialist for ${plan.specialistCapability} (${plan.specialistPermission})` },
+          { agentId: team.verifier.selected.id, role: "VERIFIER" as const, reason: "Independent eligible verifier with report:verify permission" },
+        ];
+        await tx.assignment.createMany({ data: assignments.map(a => ({ ...a, sessionId, runId: fresh.id })) });
+        await signedAction(
+          tx,
+          fresh,
+          "PLANNER",
+          "mission:plan",
+          "delegate",
+          { inputDigest: plan.inputDigest, missionType: plan.missionType, allowedTools: plan.allowedTools, assignments },
+          "Planner signed bounded delegation envelope",
+        );
+        const updatedPlan: MissionPlan = {
+          ...plan,
+          steps: plan.steps.map(s => (s.id === "step-discover" ? { ...s, status: "completed" as const } : s)),
+        };
+        patch = {
+          state: "ANALYZING",
+          missionPlan: updatedPlan as unknown as Prisma.InputJsonValue,
+          discovery: {
+            planner: team.plannerCandidates,
+            analyst: team.specialist.candidates,
+            verifier: team.verifier.candidates,
+          },
+        };
+        break;
+      }
+      case "ANALYZING": {
+        if (fresh.approvalRequired && fresh.approvalState === "pending") {
+          throw new ApiError(409, "approval_required");
+        }
+        if (fresh.mode === "live") {
+          if (fresh.leaseId && fresh.leaseUntil && fresh.leaseUntil > new Date()) throw new ApiError(409, "run_busy");
+          const resolved = await resolveEffectiveGroq(sessionId);
+          if (!resolved) {
+            await logEvent(tx, fresh, { kind: "provider_failure", accepted: false, reason: "No Groq API key configured for live tool calling" });
+            await tx.run.update({ where: { id: fresh.id }, data: { state: "FAILED", version: { increment: 1 } } });
+            return null;
+          }
+          const windowAt = new Date(Math.floor(Date.now() / 3600000) * 3600000);
+          const quota = await tx.$queryRaw<{ counter: number }[]>`
+            INSERT INTO "meshmind"."QuotaWindow" ("scope", "windowAt", "counter") VALUES ('groq-live', ${windowAt}, 1)
+            ON CONFLICT ("scope", "windowAt") DO UPDATE SET "counter" = "QuotaWindow"."counter" + 1
+            WHERE "QuotaWindow"."counter" < 40 RETURNING "counter"`;
+          if (!quota.length) {
+            await logEvent(tx, fresh, { kind: "provider_failure", accepted: false, reason: "Hourly live inference quota reached" });
+            await tx.run.update({ where: { id: fresh.id }, data: { state: "FAILED", version: { increment: 1 } } });
+            return null;
+          }
+          const leaseId = randomUUID();
+          await tx.run.update({
+            where: { id: fresh.id },
+            data: { leaseId, leaseUntil: new Date(Date.now() + 55_000), liveAttempts: { increment: 1 }, version: { increment: 1 } },
+          });
+          await logEvent(tx, fresh, {
+            kind: "inference_started",
+            accepted: true,
+            reason: `Live Groq tool loop started (${resolved.model})`,
+            evidence: { model: resolved.model, source: resolved.source, allowedTools: plan.allowedTools },
+          });
+          return {
+            kind: "general",
+            id: leaseId,
+            version: expectedVersion + 1,
+            apiKey: resolved.apiKey,
+            model: resolved.model,
+            plan,
+            input,
+            documents,
+          };
+        }
+
+        // Deterministic execution mode (clear label, no fake LLM claim!)
+        const artifact = executeDeterministicMission(plan, input, documents);
+        await signedAction(
+          tx,
+          fresh,
+          "ANALYST",
+          plan.specialistPermission,
+          "submit_report",
+          { inputDigest: plan.inputDigest, missionType: artifact.missionType, toolCount: artifact.toolTrace.length, summary: artifact.summary.slice(0, 400) },
+          "Deterministic specialist signed structured mission artifact",
+        );
+        const updatedPlan: MissionPlan = {
+          ...plan,
+          steps: plan.steps.map(s => (s.id === "step-execute" || s.id === "step-fetch" ? { ...s, status: "completed" as const } : s)),
+        };
+        patch = {
+          state: "VERIFYING",
+          artifact: artifact as unknown as Prisma.InputJsonValue,
+          missionPlan: updatedPlan as unknown as Prisma.InputJsonValue,
+          ...(artifact.attendance ? { report: artifact.attendance as unknown as Prisma.InputJsonValue } : {}),
+        };
+        break;
+      }
+      case "VERIFYING": {
+        const artifact = fresh.artifact as unknown as MissionArtifact;
+        const depth = fresh.depth === "thorough" ? "thorough" : "standard";
+        const verification = verifyMissionArtifact(plan, documents, artifact, depth, fresh.threshold);
+        await signedAction(
+          tx,
+          fresh,
+          "VERIFIER",
+          "report:verify",
+          "verify_report",
+          { pass: verification.pass, verifiedClaims: verification.verifiedClaims, unverifiedClaims: verification.unverifiedClaims, checks: verification.checks },
+          verification.pass ? "Independent deterministic verification passed" : "Independent verification found mismatches",
+        );
+        const assignments = await tx.assignment.findMany({ where: { sessionId, runId: fresh.id } });
+        const affected = verification.pass ? assignments : assignments.filter(a => a.role === "ANALYST");
+        const credits = affected.flatMap(a => recordReputation([], { agentId: a.agentId, runId: fresh.id, decision: verification.pass ? "verified_contributor" : "disproven_worker" }));
+        if (credits.length) await tx.reputationEvent.createMany({ data: credits.map(c => ({ ...c, sessionId })) });
+        await logEvent(tx, fresh, {
+          kind: "mission_result",
+          accepted: verification.pass,
+          reason: verification.pass ? "Verified mission completed; contributors credited +5 once" : "Mission artifact failed verification",
+          evidence: { credits, verifiedClaims: verification.verifiedClaims, unverifiedClaims: verification.unverifiedClaims },
+        });
+        const updatedPlan: MissionPlan = {
+          ...plan,
+          steps: plan.steps.map(s => (s.id === "step-verify" ? { ...s, status: verification.pass ? ("completed" as const) : ("failed" as const) } : s)),
+        };
+        patch = {
+          state: verification.pass ? "COMPLETED" : "REJECTED",
+          verification: verification as unknown as Prisma.InputJsonValue,
+          missionPlan: updatedPlan as unknown as Prisma.InputJsonValue,
+        };
+        break;
+      }
+      default:
+        throw new ApiError(409, "terminal_run");
+    }
+
+    const updated = await tx.run.updateMany({
+      where: { id: fresh.id, sessionId, version: expectedVersion, state: fresh.state },
+      data: { ...patch, version: { increment: 1 } },
+    });
+    if (updated.count !== 1) throw new ApiError(409, "stale_version");
+
+    if (patch.state === "COMPLETED") {
+      const completed = await tx.run.findFirstOrThrow({ where: { id: fresh.id, sessionId } });
+      const planner = await assignedAgent(tx, completed, "PLANNER", "mission:plan");
+      const specialist = await assignedAgent(tx, completed, "ANALYST");
+      await signedReview(tx, completed, planner, specialist, 5);
+    }
+    return null;
+  }, { timeout: 25_000 });
+}
+
 export async function advanceRun(sessionId: string, runId: string, expectedVersion: number) {
-  const lease = await db().$transaction(async tx => {
+  const existing = await db().run.findFirst({ where: { id: runId, sessionId } });
+  if (!existing) throw new ApiError(404, "run_not_found");
+  if (!activeStates.includes(existing.state)) throw new ApiError(409, "terminal_run");
+  if (existing.pausedAt) throw new ApiError(409, "run_paused");
+
+  // Branch cleanly into the domain-independent general mission engine
+  if (existing.fixtureVersion === GENERAL_MISSION_VERSION) {
+    const lease = await advanceGeneralStep(sessionId, existing, expectedVersion);
+    if (lease) {
+      // Execute authorized connections + real Groq tool-calling loop OUTSIDE any DB transaction!
+      const docs = [...lease.documents];
+      const budget = executionBudgets[lease.input.executionMode];
+      const baseArtifact = executeDeterministicMission(lease.plan, lease.input, docs);
+      const isCancelled = async () => {
+        const cur = await db().run.findFirst({ where: { id: runId, sessionId }, select: { state: true, version: true, leaseId: true } });
+        return !cur || cur.state !== "ANALYZING" || cur.version !== lease.version || cur.leaseId !== lease.id;
+      };
+
+      const contextSummary = docs.map(d => `[${d.name} (${d.kind})]: ${(d.text ?? "").slice(0, 1200)}`).join("\n---\n") || "Authorized connection mission";
+      const loopResult = await runGroqToolLoop({
+        apiKey: lease.apiKey,
+        model: lease.model,
+        objective: lease.input.objective,
+        contextSummary,
+        allowedTools: lease.plan.allowedTools,
+        budgets: {
+          maxModelCalls: budget.maxModelCalls,
+          maxToolCalls: budget.maxToolCalls,
+          maxOutputTokens: budget.maxOutputTokens,
+          maxDurationMs: budget.maxDurationMs,
+        },
+        isCancelled,
+        executeTool: async (name: ToolName, args: Record<string, unknown>) => {
+          if (name === "read_authorized_connection") {
+            const connId = String(args.connectionId ?? "");
+            const toolName = typeof args.toolName === "string" ? args.toolName : undefined;
+            const res = await executeAuthorizedConnectionRead(sessionId, connId, lease.input.connectionIds, { toolName });
+            docs.push({ id: connId, name: res.sourceName, kind: "txt", byteSize: res.text.length, text: res.text });
+            return { source: res.sourceName, content: res.text.slice(0, 6_000) };
+          }
+          return runDeterministicTool(name, args, docs, lease.input.threshold ?? 75, {
+            column: lease.input.whatIfColumn,
+            factor: lease.input.whatIfFactor,
+          });
+        },
+      });
+
+      if (!loopResult.ok) {
+        await finishLiveGeneral(sessionId, runId, lease, null, null, loopResult.reason);
+      } else {
+        const mergedArtifact: MissionArtifact = {
+          ...baseArtifact,
+          executionMode: "groq_tools",
+          model: loopResult.model,
+          summary: loopResult.summary,
+          highlights: loopResult.highlights.length ? loopResult.highlights : baseArtifact.highlights,
+          toolTrace: [
+            ...loopResult.trace.map(t => ({ tool: t.tool, summary: t.summary, ok: t.ok })),
+            ...baseArtifact.toolTrace,
+          ],
+          sourceNames: [...new Set(docs.map(d => d.name))],
+        };
+        await finishLiveGeneral(sessionId, runId, lease, mergedArtifact, loopResult.usage as unknown as Prisma.InputJsonValue);
+      }
+    }
+    return getRun(sessionId, runId);
+  }
+
+  // Legacy attendance + Attack Lab path (100% preserved)
+  const lease: AnyLease | null = await db().$transaction(async tx => {
     await lockActiveSession(tx, sessionId);
     const run = await tx.run.findFirst({ where: { id: runId, sessionId } });
     if (!run) throw new ApiError(404, "run_not_found");
     if (!activeStates.includes(run.state)) throw new ApiError(409, "terminal_run");
     if (expectedVersion !== run.version) throw new ApiError(409, "stale_version");
-    if (run.state === "ANALYZING" && run.mode === "live") return acquireLiveLease(tx,run);
+    if (run.state === "ANALYZING" && run.mode === "live") return acquireLiveLease(tx, run);
     let patch: Prisma.RunUpdateManyMutationInput = {};
     switch (run.state) {
       case "QUEUED": {
@@ -287,7 +976,7 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
           { agentId: team.verifier.selected.id, role: "VERIFIER" as const, reason: "Independent eligible verifier; stable ID tie-break" },
         ];
         await tx.assignment.createMany({ data: assignments.map(assignment => ({ ...assignment, sessionId, runId })) });
-        await signedAction(tx, run, "PLANNER", "mission:plan", "delegate", { fixtureVersion: run.fixtureVersion, ...(run.sourceDigest?{sourceDigest:run.sourceDigest}:{}), assignments }, "Verified planner delegated mission to discovered agents");
+        await signedAction(tx, run, "PLANNER", "mission:plan", "delegate", { fixtureVersion: run.fixtureVersion, ...(run.sourceDigest ? { sourceDigest: run.sourceDigest } : {}), assignments }, "Verified planner delegated mission to discovered agents");
         patch = { state: "ANALYZING", discovery: { analyst: team.analyst.candidates, verifier: team.verifier.candidates } };
         break;
       }
@@ -305,9 +994,8 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
       }
       case "VERIFYING": {
         const before = run.scenario === "bad-work" ? await loadProfiles(tx, sessionId) : null;
-        const verification = verifyAttendance(runRows(run), run.report, run.threshold, run.depth==="thorough"?"thorough":"standard");
+        const verification = verifyAttendance(runRows(run), run.report, run.threshold, run.depth === "thorough" ? "thorough" : "standard");
         await signedAction(tx, run, "VERIFIER", "report:verify", "verify_report", verification, verification.pass ? "Independent evidence checks passed" : "Independent evidence checks failed");
-        // Attributable report was signed and assigned in the previous committed transition.
         const assignments = await tx.assignment.findMany({ where: { sessionId, runId } });
         const affected = verification.pass ? (run.scenario === "bad-work" ? [] : assignments) : assignments.filter(a => a.role === "ANALYST");
         const credits = affected.flatMap(a => recordReputation([], { agentId: a.agentId, runId, decision: verification.pass ? "verified_contributor" : "disproven_worker" }));
@@ -319,11 +1007,10 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
           const target = before.find(agent => agent.id === analyst?.agentId);
           const after = await loadProfiles(tx, sessionId);
           const passed = await attackResult(tx, run, "bad-work", before, [
-            { label:"Independent verification rejected signed incorrect report", pass: !verification.pass },
-            { label:"Exactly one attributable -15 ledger entry", pass: credits.length === 1 && credits[0].agentId === analyst?.agentId && credits[0].delta === -15 },
-            { label:"Only the assigned worker's score changes (clamped)", pass: !!target && after.every(agent => {
+            { label: "Independent verification rejected signed incorrect report", pass: !verification.pass },
+            { label: "Exactly one attributable -15 ledger entry", pass: credits.length === 1 && credits[0].agentId === analyst?.agentId && credits[0].delta === -15 },
+            { label: "Only the assigned worker's score changes (clamped)", pass: !!target && after.every(agent => {
               const old = before.find(item => item.id === agent.id);
-              // At saturation, use ledger delta as the source of truth, not displayed -15.
               return !!old && (agent.id === target.id ? agent.reputation <= old.reputation : agent.reputation === old.reputation);
             }) },
           ]);
@@ -336,52 +1023,218 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
     const updated = await tx.run.updateMany({ where: { id: runId, sessionId, version: expectedVersion, state: run.state }, data: { ...patch, version: { increment: 1 } } });
     if (updated.count !== 1) throw new ApiError(409, "stale_version");
     if (patch.state === "COMPLETED" && run.scenario === "normal") {
-      const completed = await tx.run.findFirstOrThrow({where:{id:runId,sessionId}});
+      const completed = await tx.run.findFirstOrThrow({ where: { id: runId, sessionId } });
       const planner = await assignedAgent(tx, completed, "PLANNER", "mission:plan");
       const analyst = await assignedAgent(tx, completed, "ANALYST", "attendance:read");
-      // A genuine review from the verified planner demonstrates the positive policy path.
       await signedReview(tx, completed, planner, analyst, 5);
-      // Duplicate with a new signature is refused by review eligibility/unique row key.
       await signedReview(tx, completed, planner, analyst, 5);
     }
     return null;
-  }, {timeout:25_000});
-  if (lease) {
+  }, { timeout: 25_000 });
+  if (lease && lease.kind === "legacy") {
     const result = await requestGroqReport(lease.config, lease.rows, lease.threshold);
-    await finishLive(sessionId, runId, lease, result);
+    await finishLiveLegacy(sessionId, runId, lease, result);
   }
   return getRun(sessionId, runId);
 }
+
+export async function pauseRun(sessionId: string, runId: string) {
+  await db().$transaction(async tx => {
+    await lockActiveSession(tx, sessionId);
+    const run = await tx.run.findFirst({ where: { id: runId, sessionId } });
+    if (!run) throw new ApiError(404, "run_not_found");
+    if (!activeStates.includes(run.state)) throw new ApiError(409, "terminal_run");
+    if (!run.pausedAt) {
+      await tx.run.update({ where: { id: runId }, data: { pausedAt: new Date() } });
+      await logEvent(tx, run, { kind: "mission_paused", accepted: true, reason: "Paused by user; execution suspended" });
+    }
+  });
+  return getRun(sessionId, runId);
+}
+
+export async function resumeRun(sessionId: string, runId: string) {
+  await db().$transaction(async tx => {
+    await lockActiveSession(tx, sessionId);
+    const run = await tx.run.findFirst({ where: { id: runId, sessionId } });
+    if (!run) throw new ApiError(404, "run_not_found");
+    if (!activeStates.includes(run.state)) throw new ApiError(409, "terminal_run");
+    if (run.pausedAt) {
+      await tx.run.update({ where: { id: runId }, data: { pausedAt: null } });
+      await logEvent(tx, run, { kind: "mission_resumed", accepted: true, reason: "Resumed by user" });
+    }
+  });
+  return getRun(sessionId, runId);
+}
+
+export async function decideRunApproval(sessionId: string, runId: string, decision: "approve" | "reject") {
+  await db().$transaction(async tx => {
+    await lockActiveSession(tx, sessionId);
+    const run = await tx.run.findFirst({ where: { id: runId, sessionId } });
+    if (!run) throw new ApiError(404, "run_not_found");
+    if (!activeStates.includes(run.state) || !run.approvalRequired || run.approvalState !== "pending") {
+      throw new ApiError(409, "no_pending_approval");
+    }
+    if (decision === "approve") {
+      await tx.run.update({ where: { id: runId }, data: { approvalState: "approved", version: { increment: 1 } } });
+      await logEvent(tx, run, { kind: "approval_granted", accepted: true, reason: "Human approved execution plan and authorized sources" });
+    } else {
+      await tx.run.update({
+        where: { id: runId },
+        data: { approvalState: "rejected", state: "CANCELLED", cancelledAt: new Date(), leaseId: null, leaseUntil: null, version: { increment: 1 } },
+      });
+      await logEvent(tx, run, { kind: "approval_rejected", accepted: false, reason: "Rejected by human reviewer; mission cancelled without credit" });
+    }
+  });
+  return getRun(sessionId, runId);
+}
+
 export async function cancelRun(sessionId: string, runId: string) {
   await db().$transaction(async tx => {
     await lockActiveSession(tx, sessionId);
     const run = await tx.run.findFirst({ where: { id: runId, sessionId } });
     if (!run) throw new ApiError(404, "run_not_found");
     if (!activeStates.includes(run.state)) return;
-    const result = await tx.run.updateMany({ where: { id: runId, sessionId, version: run.version, state: { in: activeStates } }, data: { state: "CANCELLED", version: { increment: 1 }, cancelledAt: new Date(), leaseId: null, leaseUntil: null } });
+    const result = await tx.run.updateMany({ where: { id: runId, sessionId, version: run.version, state: { in: activeStates } }, data: { state: "CANCELLED", version: { increment: 1 }, cancelledAt: new Date(), leaseId: null, leaseUntil: null, pausedAt: null } });
     if (result.count !== 1) throw new ApiError(409, "stale_version");
     await logEvent(tx, run, { kind: "mission_cancelled", accepted: true, reason: "Stopped by session owner; no future step or credit" });
   });
   return getRun(sessionId, runId);
 }
 
-export async function setAgentEnabled(sessionId:string,agentId:string,enabled:boolean) {
-  await db().$transaction(async tx=>{
-    await lockActiveSession(tx,sessionId);
-    if(await tx.run.count({where:{sessionId,state:{in:activeStates}}}))throw new ApiError(409,"active_run_exists");
-    const changed=await tx.agent.updateMany({where:{id:agentId,sessionId},data:{enabled}});
-    if(changed.count!==1)throw new ApiError(404,"agent_not_found");
+export async function setAgentEnabled(sessionId: string, agentId: string, enabled: boolean) {
+  await db().$transaction(async tx => {
+    await lockActiveSession(tx, sessionId);
+    if (await tx.run.count({ where: { sessionId, state: { in: activeStates } } })) throw new ApiError(409, "active_run_exists");
+    const changed = await tx.agent.updateMany({ where: { id: agentId, sessionId }, data: { enabled } });
+    if (changed.count !== 1) throw new ApiError(404, "agent_not_found");
   });
   return listAgents(sessionId);
 }
-export async function acknowledgeRun(sessionId:string,runId:string) {
-  await db().$transaction(async tx=>{
-    await lockActiveSession(tx,sessionId);
-    const run=await tx.run.findFirst({where:{id:runId,sessionId}});
-    if(!run)throw new ApiError(404,"run_not_found");
-    if(run.state!=="REJECTED"&&run.state!=="FAILED")throw new ApiError(409,"review_not_required");
-    if(!run.reviewedAt)await tx.run.update({where:{id:runId},data:{reviewedAt:new Date()}});
+
+export async function acknowledgeRun(sessionId: string, runId: string) {
+  await db().$transaction(async tx => {
+    await lockActiveSession(tx, sessionId);
+    const run = await tx.run.findFirst({ where: { id: runId, sessionId } });
+    if (!run) throw new ApiError(404, "run_not_found");
+    if (run.state !== "REJECTED" && run.state !== "FAILED") throw new ApiError(409, "review_not_required");
+    if (!run.reviewedAt) await tx.run.update({ where: { id: runId }, data: { reviewedAt: new Date() } });
   });
-  return getRun(sessionId,runId);
+  return getRun(sessionId, runId);
 }
 
+// =============================================================================
+// Follow-up grounded Q&A (persisted per run!)
+// =============================================================================
+export async function askRunQuestion(sessionId: string, runId: string, question: string, lang: "en" | "hi" = "en") {
+  const run = await getRun(sessionId, runId);
+  if (run.state !== "COMPLETED") throw new ApiError(409, "run_not_completed");
+  const cleanQ = question.trim().slice(0, 300);
+  if (!cleanQ) throw new ApiError(400, "invalid_request");
+
+  let result: { answer: string; source: string | null; grounded: boolean };
+  if (run.artifact) {
+    result = answerMissionArtifact(run.artifact as unknown as MissionArtifact, true, cleanQ, lang);
+  } else {
+    const legacy = answerVerifiedReport(run.report, true, cleanQ, lang);
+    result = { answer: legacy.answer, source: legacy.source, grounded: !!legacy.source };
+  }
+
+  const entry = await db().runQaEntry.create({
+    data: {
+      sessionId,
+      runId,
+      question: cleanQ,
+      answer: result.answer,
+      source: result.source,
+      grounded: result.grounded,
+      mode: "deterministic",
+    },
+    select: { id: true, question: true, answer: true, source: true, grounded: true, mode: true, createdAt: true },
+  });
+  return entry;
+}
+
+// =============================================================================
+// Saved Missions CRUD (account-scoped reusable templates)
+// =============================================================================
+export const savedMissionSchema = z.object({
+  title: z.string().trim().min(2).max(100),
+  description: z.string().trim().max(280).default(""),
+  missionType: z.enum(["attendance", "data_analysis", "summarize", "compare", "extract", "data_quality", "research", "what_if", "custom"]),
+  objective: z.string().trim().min(5).max(1500),
+  executionMode: z.enum(["fast", "balanced", "thorough"]).default("balanced"),
+  depth: z.enum(["standard", "thorough"]).default("standard"),
+  threshold: z.number().int().min(1).max(100).default(75),
+  config: z.record(z.string(), z.unknown()).optional(),
+  sourceConnectionIds: z.array(z.uuid()).max(5).default([]),
+}).strict();
+
+export async function listSavedMissions(sessionId: string) {
+  return db().savedMission.findMany({ where: { sessionId }, orderBy: { updatedAt: "desc" }, take: 50 });
+}
+
+export async function createSavedMission(sessionId: string, raw: z.infer<typeof savedMissionSchema>) {
+  const input = savedMissionSchema.parse(raw);
+  const count = await db().savedMission.count({ where: { sessionId } });
+  if (count >= 40) throw new ApiError(429, "saved_mission_limit_reached");
+  return db().savedMission.create({
+    data: {
+      sessionId,
+      title: input.title,
+      description: input.description,
+      missionType: input.missionType,
+      objective: input.objective,
+      executionMode: input.executionMode,
+      depth: input.depth,
+      threshold: input.threshold,
+      config: (input.config ?? undefined) as Prisma.InputJsonValue | undefined,
+      sourceConnectionIds: input.sourceConnectionIds,
+    },
+  });
+}
+
+export async function updateSavedMission(sessionId: string, id: string, raw: Partial<z.infer<typeof savedMissionSchema>>) {
+  const existing = await db().savedMission.findFirst({ where: { id, sessionId } });
+  if (!existing) throw new ApiError(404, "saved_mission_not_found");
+  return db().savedMission.update({
+    where: { id },
+    data: {
+      ...(raw.title !== undefined ? { title: raw.title.trim().slice(0, 100) } : {}),
+      ...(raw.description !== undefined ? { description: raw.description.trim().slice(0, 280) } : {}),
+      ...(raw.missionType !== undefined ? { missionType: raw.missionType } : {}),
+      ...(raw.objective !== undefined ? { objective: raw.objective.trim().slice(0, 1500) } : {}),
+      ...(raw.executionMode !== undefined ? { executionMode: raw.executionMode } : {}),
+      ...(raw.depth !== undefined ? { depth: raw.depth } : {}),
+      ...(raw.threshold !== undefined ? { threshold: raw.threshold } : {}),
+      ...(raw.config !== undefined ? { config: raw.config as Prisma.InputJsonValue } : {}),
+      ...(raw.sourceConnectionIds !== undefined ? { sourceConnectionIds: raw.sourceConnectionIds } : {}),
+    },
+  });
+}
+
+export async function duplicateSavedMission(sessionId: string, id: string) {
+  const existing = await db().savedMission.findFirst({ where: { id, sessionId } });
+  if (!existing) throw new ApiError(404, "saved_mission_not_found");
+  const count = await db().savedMission.count({ where: { sessionId } });
+  if (count >= 40) throw new ApiError(429, "saved_mission_limit_reached");
+  return db().savedMission.create({
+    data: {
+      sessionId,
+      title: `${existing.title} (copy)`.slice(0, 100),
+      description: existing.description,
+      missionType: existing.missionType,
+      objective: existing.objective,
+      executionMode: existing.executionMode,
+      depth: existing.depth,
+      threshold: existing.threshold,
+      config: existing.config ?? undefined,
+      sourceConnectionIds: existing.sourceConnectionIds,
+    },
+  });
+}
+
+export async function deleteSavedMission(sessionId: string, id: string) {
+  const existing = await db().savedMission.findFirst({ where: { id, sessionId } });
+  if (!existing) throw new ApiError(404, "saved_mission_not_found");
+  await db().savedMission.delete({ where: { id } });
+}

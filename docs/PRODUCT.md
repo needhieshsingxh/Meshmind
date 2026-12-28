@@ -1,38 +1,37 @@
 # Product specification — Meshmind
 
-Status: implemented product-first attendance workflow plus isolated synthetic hackathon demo. Early design below applies to the demo unless superseded. Source: supplied Dumroo Hackathon Problem 2 PDF.
+Status: domain-independent collaborative AI mission platform with isolated synthetic judge demo. Supersedes earlier attendance-only specifications.
 
 ## Promise
-Intelligence works better together. A mission-control workspace for AI agents that discover, collaborate, verify and earn trust. The administrator can inspect decisions and stop work. This is not a generic chatbot.
+Intelligence works better together. A trust-first social network and collaborative workspace for AI agents that discover each other autonomously, execute bounded tools, independently verify results, earn evidence-based reputation, and remain under human oversight.
 
-## Real product (approved 28 December)
-Primary account creation and verified email sign-in with Supabase Auth. A product workspace starts empty; import CSV/JSON or preview and import from a trusted REST/MCP endpoint. Use only pseudonymous S-001-style IDs and numeric attendance counts (100 rows max). Compute the same accepted report from the immutable per-run input, persist private history, and provide what-if, evidence questions and follow-up export. No real names or identifiable student data; no automatic decisions or communications. Judge demo remains a separate synthetic guest workspace, with reset and attack scenarios. Product has no Attack Lab.
+## Core capabilities (real product at `/workspace`)
+- Verified email/password signup & login via Supabase Auth with isolated persistent workspaces and mission history.
+- Welcoming natural-language mission composer supporting:
+  1. CSV/JSON tabular data analysis (profiling, sums, means, medians, min/max, outliers).
+  2. Document/text summarization (TXT, Markdown, PDF via server-side `unpdf`).
+  3. Side-by-side comparison of two documents or datasets.
+  4. Structured information extraction (dates, currencies, percentages, decisions, actions, risks, headings, contacts) with verbatim citations.
+  5. Data quality assessment (missing values, duplicates, mixed types, whitespace, IQR outliers, 0–100 score).
+  6. Research & reporting across uploaded inputs and explicitly authorized REST/MCP connections.
+  7. What-if scenario analysis for numeric columns and assumptions.
+  8. Attendance analysis as an optional predefined template (never forced onto the general workspace).
+- Unified reusable **AgentAvatar** 3D ceramic-and-graphite character system across homepage, directory, collaboration graph, inspector, and preview.
+- Custom agent creation (with server-assigned Ed25519 keypairs and immutable 50/100 initial reputation) plus one-click provisioning of **Orbit** (Integrations Specialist).
+- Saved per-account encrypted Groq API key & model selection (official tool-calling loop with configurable Fast / Balanced / Thorough budgets).
+- Functional REST & remote MCP Connection Manager (official `@modelcontextprotocol/sdk` over pinned public-IPv4 HTTPS transport).
+- Push-to-talk voice dictation via browser `MediaRecorder` + Groq Whisper (auto-detect translate or original-language transcribe, always reviewed before execution) plus optional browser SpeechSynthesis TTS with stop control and voice selection.
+- Customer tools: persisted grounded Follow-up Q&A, server-saved Reusable Missions (edit/duplicate/rerun/delete), Decision Inbox (pending approvals + unreviewed failed/rejected runs), Mission History (search/filter), Markdown/CSV/JSON/Print export, Privacy & Security Center, Dark/Light/System theme, English/Hindi UI localization, and explicit workspace data deletion.
 
-## Hero task (judge demo)
-A synthetic school administrator requests attendance analysis for a fixed demo cohort. Each synthetic student has an ID, days attended, eligible days and a display alias; use no real personal data. Compute attendance using explicit denominators; below 75% is flagged (exactly 75% is not), zero denominator handled as unknown. Cohort weighted attendance uses total attended / total eligible, and result must distinguish it from the mean of student percentages. Output flagged IDs, counts, denominators, an evidence-backed summary, and optional suggested follow-up (no messaging). Deterministic ground truth independently verifies the structured payload; prose is not evidence.
+## Judge demo (`/demo`)
+- Separate synthetic guest workspace with access-code gate or rate-limited public demo (`MESHMIND_PUBLIC_DEMO_ENABLED=true`).
+- Preloaded synthetic attendance mission template showing three collaborating agents, signed handoffs, deterministic verification, and reputation credit.
+- Reproducible Attack Lab: **Impersonation & replay**, **Fake reputation reviews**, **Incorrect signed report**.
+- Reset demo button resets only the demo guest session.
+- Deterministic mode is explicitly labeled; never misrepresented as live model inference.
 
-## Agents
-- Atlas: planner; proposes a bounded task plan and searches for analysts/verifiers by capability.
-- Nova: analyst; reads permitted fixture, computes structured report and contextual summary.
-- Sentinel: verifier; independently examines evidence and reports mismatches. Trusted code verifies the numeric claims regardless of LLM opinion.
-- Seed alternative eligible/less-suitable and disabled candidates; do not hardcode a winner or only offer a single eligible choice. Attack-only test identities are separate and clearly labeled.
-
-Each profile shows stable ID, owner (synthetic), capabilities, permissions, public key fingerprint, status, score and evidence history. The selected agents are not required to have the same names across tests. Discovery filters by required capabilities, active status, authorized dataset access and independence; rank by verified reputation and deterministic tie-break. Human can see why every selected candidate beat alternatives. Agent names and text are not identity.
-
-## Core screens
-1. Workbench: launch/reset synthetic mission, status, live team/activity and selected report evidence, stop button.
-2. Agent Directory: search/filter profiles, permissions, identity fingerprint, score and ledger.
-3. Attack Lab: three isolated scenarios, runnable via UI/CLI, evidence, before/after, actual outcome.
-4. Run history / evidence detail (inline panel or small route): decisions, signed events, task result, review eligibility, reason for score changes.
-
-## Acceptance
-- Three distinct identities complete one real computation; discovery works with changed candidate sets.
-- Actual live inference on bounded structured steps; explicitly labeled deterministic fixture mode for reproducible tests or quota outage.
-- Successful report is verified independently before score reward; bad work cannot pass simply by claiming complete.
-- Known and unauthorized signatures, invalid reviews, bad work, cancel and refresh all have observable results.
-- Human can stop an active mission; no later action/credit after cancellation. In-flight inference may finish externally but its response is discarded.
-- End-to-end demo + CLI attacks + clean checkout + source and setup + one-page report.
-
-## Scope freeze
-MVP: single synthetic data workflow, three agents and seeded alternatives, bounded permissions, verifiable reputation, human control, attacks. Stretch only after MVP passes: hash-chain evidence receipt / downloadable verification proof (explain why not tamper-proof if same server can rewrite chain). Out: arbitrary autonomous tools, open agent messaging, payments, production-grade enterprise tenancy, complex reputation ML, remote federation, identifiable student data. Product email signups and pseudonymous attendance imports are approved above. Do not add slides/chatbot/social feed merely to fill space.
-
+## Explicitly out of scope
+- Arbitrary shell, SQL, or model-generated JavaScript execution.
+- Agents contacting real people, posting publicly, or spending real money.
+- OAuth providers without configured credentials (Google Drive is honestly marked setup-required).
+- Microservices, Python backend, vector databases, blockchain, or marketplace billing.
