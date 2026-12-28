@@ -7,8 +7,8 @@ const hindiNumbers:Record<string,number>={"पचास":50,"पचपन":55,"�
 const externalAction=/\b(?:send|email|delete|publish|upload|contact|share|transfer|post|message)\b|भेज|हटा|मिटा|प्रकाशित|संपर्क/iu;
 export function parseAttendanceCommand(value: string, fallback: number): {ok:true;threshold:number}|{ok:false;message:string} {
   const raw=value.trim();
-  if (!raw || raw.length > 240) return {ok:false,message:"Enter a short synthetic attendance instruction."};
-  if (!/attendance|attend|उपस्थिति|हाज़िरी|हाजिरी/i.test(raw)||externalAction.test(raw)) return {ok:false,message:"Meshmind currently supports synthetic attendance analysis only."};
+  if (!raw || raw.length > 240) return {ok:false,message:"Enter a short attendance instruction."};
+  if (!/attendance|attend|उपस्थिति|हाज़िरी|हाजिरी/i.test(raw)||externalAction.test(raw)) return {ok:false,message:"Meshmind currently supports attendance analysis only."};
   if(/\b(?:above|over|greater than|at least)\b|से अधिक|से ज्यादा|से ज़्यादा/i.test(raw))return {ok:false,message:"Use a below-threshold attendance instruction."};
   let text=raw.replace(/[०-९]/g,d=>String("०१२३४५६७८९".indexOf(d))).toLowerCase().replace(/\bone hundred\b/g,"100");
   text=text.replace(/\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[ -](one|two|three|four|five|six|seven|eight|nine)\b/g,(_,t:string,u:string)=>String(englishNumbers[t]+englishUnits[u]));
@@ -32,7 +32,7 @@ export function inspection(input: unknown) {
     const rows=validateDataset(input);
     return {valid:true as const, total:rows.length, unknown:rows.filter(row=>!row.eligible).map(row=>row.id), issues:rows.filter(row=>!row.eligible).map(row=>({row:row.id,message:"Zero eligible days; attendance must remain unknown."}))};
   } catch (err) {
-    const issues=err instanceof z.ZodError?err.issues.map(issue=>({row:issue.path.length?"Row "+issue.path.join("."):"Dataset",message:issue.code==="custom"?"Duplicate ID or attended days exceed eligible days.":issue.code==="invalid_type"?"Missing or invalid value.":"Value does not meet the synthetic data format."})):[{row:"Dataset",message:"Input could not be validated."}];
+    const issues=err instanceof z.ZodError?err.issues.map(issue=>({row:issue.path.length?"Row "+issue.path.join("."):"Dataset",message:issue.code==="custom"?"Duplicate ID or attended days exceed eligible days.":issue.code==="invalid_type"?"Missing or invalid value.":"Value does not meet the pseudonymous data format."})):[{row:"Dataset",message:"Input could not be validated."}];
     return {valid:false as const,total:Array.isArray(input)?input.length:0,unknown:[],issues};
   }
 }
@@ -53,6 +53,7 @@ export function answerVerifiedReport(report: unknown, verified: boolean, questio
     if(!value.eligible)return {answer:t("Attendance cannot be calculated because the denominator is zero.","कुल पात्र दिवस शून्य हैं, इसलिए उपस्थिति की गणना संभव नहीं है।"),source:"Independent checks: attended, eligible"};
     const rate=(100*value.attended/value.eligible).toFixed(1)+"%";return {answer:t(rate+" weighted attendance ("+value.attended+" attended of "+value.eligible+" eligible days).",rate+" भारित उपस्थिति ("+value.eligible+" पात्र दिवसों में "+value.attended+" उपस्थित)।"),source:"Independent checks: attended, eligible"};
   }
-  if(/student|count|record|छात्र|कितने/.test(q))return {answer:t("The verified report contains "+value.students+" synthetic student records.","सत्यापित रिपोर्ट में "+value.students+" नमूना छात्र रिकॉर्ड हैं।"),source:"Independent check: students"};
+  if(/student|count|record|छात्र|कितने/.test(q))return {answer:t("The verified report contains "+value.students+" attendance records.","सत्यापित रिपोर्ट में "+value.students+" छात्र रिकॉर्ड हैं।"),source:"Independent check: students"};
   return unsupported;
 }
+

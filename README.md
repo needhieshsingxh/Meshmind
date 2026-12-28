@@ -5,36 +5,39 @@
 Dumroo Hackathon 2026 — Problem 2: Social Network for AI Agents.
 
 ## Status
-Next.js foundation, original interactive animated mission graph, read-only fixture preview, session-gated persistent fixture workspace, signed three-agent mission, and isolated executable attack harness. The real Supabase schema has been migrated; the API-to-database flow was verified against a disposable local PGlite Postgres-protocol instance. Persistent attack scenarios and explicitly opt-in live Groq analyst execution are implemented. The live transport has been exercised with controlled mock responses; actual provider access still needs an owner-side smoke test. Managed synthetic account access and bounded REST/MCP connectors are implemented and exercised with controlled provider responses. Real provider configuration remains owner-side.
+Meshmind is a product-first attendance intelligence workspace with verified Supabase email/password accounts, private run history, pseudonymous customer datasets and signed three-agent missions. The separate judge demo uses only synthetic records and includes three executable security scenarios. Normal execution is a deterministic calculation with independent verification; optional live Groq analyst execution is explicit. Customer REST/MCP import and multilingual voice are bounded and manually initiated. See implementation status for actual testing and remaining provider checks.
 
 ## Quick start
-
 Use Node.js 22.13+ (verified with 24.24.0).
 
 ```bash
 npm ci
+npm run config:check -- --connect
 npm run dev
 ```
 
-Open http://localhost:3000. The homepage uses one interactive, depth-styled agent graph throughout desktop, mobile and reduced-motion states. Click an agent or stage to inspect actual computed synthetic fixture evidence, while the guided mission walkthrough automatically cycles. Reduced-motion users get a static, manually selectable graph. It is not live mission activity. The read-only `/preview` requires no credentials.
+Open http://localhost:3000. The primary actions are Create an account and Sign in. `/demo` is the separate judge walkthrough (access code by default; optional rate-limited one-click guest admission). `/preview` is read-only sample evidence. The original animated graph is illustrative, not live mission activity, and respects reduced motion.
 
-## Persistent demo setup (existing Meshmind project)
+## Configure the application
 
-1. In Supabase Dashboard → Meshmind → **Connect**, copy the **Transaction pooler** connection string for `DATABASE_URL`. Copy the direct connection or IPv4-compatible **Session pooler** for `DIRECT_URL`. Replace the password placeholder privately and URL-encode special characters. Keep TLS enabled; never disable certificate verification.
-2. Copy `.env.example` to `.env.local` if it does not exist. Merge values if it already exists. Set `APP_ORIGIN=http://localhost:3000` exactly, a random `DEMO_ACCESS_CODE` (16+ characters), and generate a stable `AGENT_KEY_SECRET` locally:
-   ```bash
-   node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))"
-   ```
-   Do not share or commit the generated value, the access code, or database URLs. Groq is optional; see live mode below.
-3. The existing Meshmind database already has all four tracked migrations applied (private schema, run scenarios/leases, verification depth/review, synthetic accounts/integrations). **Do not reapply them or run Prisma migrate/db push on this project.** Supabase SQL migrations are authoritative; Prisma schema generates the typed client. For a new empty Supabase project, apply the tracked SQL migrations in order, once and verify it; never reset a shared DB.
-4. Check configuration before starting the server:
-   ```bash
-   npm run config:check -- --connect
-   ```
-   This reports invalid variable names without printing values and checks database connectivity and the Meshmind schema read-only. `DIRECT_URL` and `GROQ_API_KEY` are not required for the current fixture workspace. Keep access code and encryption secret separate; the code can contain special characters (use quotes in .env.local). Choose a new access code if you have shared it. A literal dollar sign in a Next.js env file must be escaped as `\$`. Never send secret values to anyone.
-5. Restart the dev server. Open `/workspace`, enter your chosen demo access code, and start a mission. Each session is isolated, expires after eight hours, and has a ten-mission limit. The creation gate limits sessions to 20 per hour. No email, real account or personal data needed.
+1. In Supabase Dashboard → Meshmind → **Connect**, use the **Transaction pooler** for DATABASE_URL and the direct connection or IPv4 Session pooler for DIRECT_URL. URL-encode the actual database password privately and retain TLS verification.
+2. Merge missing values from `.env.example` into your existing env file, preserving existing values and AGENT_KEY_SECRET. Set APP_ORIGIN exactly to the local/deployed origin, and generate a stable 32-byte base64url AGENT_KEY_SECRET if starting fresh. DEMO_ACCESS_CODE must be at least 16 characters. Never commit database URLs, keys, access codes or passwords.
+3. Apply all tracked Supabase SQL migrations to a **new** database, once in order. Existing Meshmind uses the tracked Supabase migrations; do not reapply them, reset or use Prisma db push. The customer migration adds account kind and immutable per-run source rows/digest without deleting existing data.
+4. For real product accounts, set SUPABASE_AUTH_URL and SUPABASE_AUTH_PUBLISHABLE_KEY (modern sb_publishable key) from the same project. No admin secret is required. In Supabase Auth, enable email/password signup and Confirm email; add APP_ORIGIN/auth/confirmed to allowed redirect URLs and set the proper Site URL. Actual delivery to public users may require custom SMTP; built-in email delivery is limited. Users confirm email, return to sign in, and keep their own history. No provider session tokens are retained by Meshmind. Password reset and account deletion UI are not yet implemented.
+5. Configure GROQ_API_KEY privately for recorded multilingual translation. GROQ_VOICE_ENABLED=true enables it without enabling the optional live analyst. Set GROQ_LIVE_ENABLED=true only if free-tier account availability is confirmed. Set MESHMIND_PUBLIC_DEMO_ENABLED=true only for code-free judge access; quotas still apply.
+6. Restart the server. Run the configuration check again. Do not share actual keys or rotate AGENT_KEY_SECRET while existing workspaces need to resume.
 
-`npm run test:backend` runs against the server at APP_ORIGIN with the configured demo code (two isolated synthetic sessions, normal/cancelled missions and three persistent attack scenarios; sessions revoked afterwards). This test creates synthetic DB records. Agent keys are encrypted at rest, not exported to clients. Do not rotate the encryption secret while old demo sessions need to resume.
+### Real customer workflow
+Sign up and verify email; sign in, import a CSV or JSON dataset (maximum 100 rows). CSV format:
+```csv
+id,attended,eligible
+S-001,4,10
+S-002,8,10
+```
+Use pseudonymous IDs only; never upload names, email or real identifiers. Keep the identity mapping outside Meshmind. Check the result, set a threshold or dictate a command, choose verification depth, and start. The snapshot is persisted in the private workspace and its digest is bound to delegation. Independent checks, follow-up summary, threshold comparisons, Q&A and exports use this run's data. Customer data is never substituted with a fixture; demo cannot access customer accounts, and attacks are guest-only. Product supports attendance analysis, not arbitrary tasks. No automated messages or decisions about students.
+
+### Judge workflow
+Open /demo, launch an isolated synthetic guest, run the normal mission and Attack Lab. Reset demo creates a clean guest and revokes the old session; old data is not deleted. Existing product accounts cannot reset through this route. Demo access retains the 8-hour expiry and 10-mission limit, with global admission quotas. `npm run test:backend` creates test guest records and revokes sessions afterward.
 
 ## Checks
 ```bash
@@ -54,7 +57,7 @@ CLI fixture runs use ephemeral keys and an isolated in-memory ledger/replay set.
 ESLint 10 replaces unsupported ESLint 9; the pinned Next.js config still brings three plugins whose peer metadata only lists older ESLint versions. npm installs with peer warnings (no --force or --legacy-peer-deps); lint is run normally. Prisma 7 stays pinned for the existing schema/client workflow, with tested patched transitive overrides for Effect and mysql2 (see AI log).
 
 ## Next milestones
-Owner-side verification of actual Supabase Auth, Groq and any trusted remote integrations, judge-access deployment, final recording and report. Use [MORNING_CHECKLIST](docs/MORNING_CHECKLIST.md), [HANDOFF](docs/HANDOFF.md) and [AGENTS.md](AGENTS.md). No paid usage, uncontrolled tool calls, real personal data, or public production claims.
+Owner-side verification of actual Supabase Auth, Groq and any trusted remote integrations, judge-access deployment, final recording and report. Use [MORNING_CHECKLIST](docs/MORNING_CHECKLIST.md), [HANDOFF](docs/HANDOFF.md) and [AGENTS.md](AGENTS.md). No paid usage, uncontrolled tool calls, identifiable student records, or public production claims.
 
 ## Attack Lab and live execution
 
@@ -66,25 +69,23 @@ GROQ_LIVE_ENABLED="true"
 GROQ_MODEL="openai/gpt-oss-20b"
 GROQ_API_KEY="your-private-key"
 ```
-Restart, select Live Groq, then start a normal mission. Or run `npm run test:live` in another terminal once. This requests one real model response. The actual analyst computation is model-generated; planning/discovery and independent verification remain deterministic. No tool calls or user data, no retries, one inference attempt/run, 3 live runs/session and 12 live calls/hour globally. The server reserves a database lease, calls the model outside the transaction, and rechecks ownership, lease and version before accepting a report. Failures are not silently replaced with fixture output. Cancelled responses cannot be credited. Current provider support was checked against Groq's structured outputs docs; account-specific availability is not yet verified. Controlled failure/cancel tests use a separate explicit local-only mock transport.
+Restart, select Live Groq, then start a normal mission. Or run `npm run test:live` in another terminal once. This requests one real model response. The actual analyst computation is model-generated; planning/discovery and independent verification remain deterministic. No autonomous tool calls; customer rows sent only on explicit live execution consent, no retries, one inference attempt/run, 3 live runs/session and 12 live calls/hour globally. The server reserves a database lease, calls the model outside the transaction, and rechecks ownership, lease and version before accepting a report. Failures are not silently replaced with fixture output. Cancelled responses cannot be credited. Current provider support was checked against Groq's structured outputs docs; account-specific availability is not yet verified. Controlled failure/cancel tests use a separate explicit local-only mock transport.
 
-### Customer workspace
-Compose a synthetic attendance mission (typed English/Hindi threshold or optional browser voice), choose verification depth, inspect verified results, compare thresholds, ask supported evidence questions, and save local presets. The directory supports scoped permission changes; the decision inbox acknowledges failed/rejected runs and the privacy view shows recorded actions. Light/dark and primary Hindi interface controls are included. Technical evidence stays English. Data-quality checks inspect synthetic sample JSON locally; they do not replace signed mission input.
-
-### Optional managed demo accounts
-Guest access works without Auth configuration. To test returning synthetic accounts, enable `MESHMIND_ACCOUNT_ENABLED=true` and set `SUPABASE_AUTH_URL`, `SUPABASE_AUTH_PUBLISHABLE_KEY` (modern sb_publishable key) and `SUPABASE_AUTH_SECRET_KEY` (modern sb_secret key) from the same project, server-side only. Disable public email signup in Supabase; account creation uses the gated server admin endpoint. Use an invented handle and a new demo-only password, never a real email or reusable password. The server maps handles to reserved example.invalid aliases, creates a confirmed synthetic account without sending email, and stores only the provider user ID and workspace mapping. Sign-in uses the provider password grant, discards provider tokens, rotates the workspace cookie, and retains history. Actual provider validation of the reserved synthetic alias is unverified. No password recovery/email verification, account deletion UI, or real personal accounts in this demo. Account signup is capped at 5/hour, sign-in at 30/hour globally and 5/hour/handle.
+### Customer tools
+What-if threshold analysis, supported evidence-based follow-up Q&A, reusable mission presets, data validation, decision inbox, execution depth, scoped privacy and contextual help work on verified attendance. Presets are browser-local and contain configuration only, not customer records. English/Hindi covers primary controls; technical evidence and some notices remain English.
+Voice uses MediaRecorder with user permission, an 18-second cap and a 2 MB server cap; the fixed Groq Whisper translation endpoint detects supported languages and returns English text for review. Recording is not saved by the app, and the user must start a mission manually. If Groq is not configured, English/Hindi browser recognition is a fallback, not automatic multilingual recognition.
 
 ### Integrations
-Open Integrations in the workspace: the built-in REST API returns only the fixed fixture; the in-app MCP JSON-RPC endpoint supports `tools/list` and an explicit read-only `get_synthetic_attendance` call. This is a narrow authenticated sample, not a general OAuth MCP server. `npm run test:integrations` exercises these built-in endpoints without external calls.
-
-Remote checks are disabled by default. Only the project owner can enable them with `MESHMIND_REMOTE_CONNECTORS_ENABLED=true` and configure either `MESHMIND_API_URL` and `MESHMIND_API_HOST`, or `MESHMIND_MCP_URL` and `MESHMIND_MCP_HOST` (exact public HTTPS hostname). Optional `MESHMIND_API_TOKEN`/`MESHMIND_MCP_TOKEN` must be issued for that specific trusted endpoint. Use only controlled synthetic endpoints; do not configure an untrusted or internal host. No URL can be provided through the browser and redirects are disabled. The REST response must be an array of synthetic attendance rows; remote MCP uses stateless 2026-07-28 Streamable HTTP `tools/list` only, JSON or bounded SSE response. Tool names are displayed, never executed or passed to the AI. No remote data is substituted for the signed fixture. Explicit user consent, 6s timeout, 64 KiB response cap, 4 checks/session/hour and 12 globally/hour. Only outcome and connector type are persisted. Real Google Drive, arbitrary custom user URLs, OAuth and arbitrary tool execution are intentionally outside this demo.
+Authenticated product users can enter trusted public HTTPS REST or MCP URLs and optional scoped bearer tokens. A real REST request imports schema-validated attendance rows. MCP supports 2026-07-28 stateless HTTP tool discovery and only manually selected tools declaring read-only with no required arguments. Their annotation is not a guarantee; use trusted servers. Returned attendance data must pass the same validation and the user must select it before execution. Credentials are not saved or sent to the AI. Public IPv4 DNS checked and pinned, no redirects, endpoint URL credentials, query strings, arbitrary ports or internal addresses; TLS and response/time limits enforced. No OAuth, Google Drive, generic MCP tools, autonomous external actions, persistent credential vault, or user-selectable LLM API providers.
+Demo integration cards expose built-in REST and MCP, plus optional owner-configured synthetic remote checks as before. `npm run test:integrations` checks built-ins. `bash scripts/smoke-product-local.sh` after a build covers product integration against a disposable local database and controlled provider mocks, not real external provider availability.
 
 ### Operator readiness and follow-up report
 
 Before starting a mission, the readiness panel previews eligible distinct planner, analyst and verifier identities from the session directory. Restore permissions if a role is unavailable, or select fixture mode if live inference has not been configured. This is advisory: the server still repeats authorization and discovery, and live provider availability and quotas can change.
 
-A successfully completed, independently verified normal mission has a follow-up report containing synthetic IDs below the configured threshold and records with no eligible days. The operator can download a CSV or print a compact report (including save as PDF through the browser). Missing data is not treated as absence. Rejected, cancelled, failed, inconsistent or non-current-fixture reports cannot produce this export. This is a derived summary, not a signed certificate; it sends no messages or external actions.
+A successfully completed, independently verified normal mission has a follow-up report containing pseudonymous IDs below the configured threshold and records with no eligible days. The operator can download a CSV or print a compact report (including save as PDF through the browser). Missing data is not treated as absence. Rejected, cancelled, failed, inconsistent or inconsistent-source reports cannot produce this export. This is a derived summary, not a signed certificate; it sends no messages or external actions.
 
 ### Submission draft
 See [DEMO_SCRIPT](docs/DEMO_SCRIPT.md), [editable report](docs/SUBMISSION_REPORT.md) and [one-page A4 report draft](docs/Meshmind_Submission_Report_DRAFT.pdf). Update real owner-side evidence and links after testing; the draft is not yet the final submission.
+
 

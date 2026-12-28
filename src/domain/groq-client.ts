@@ -39,7 +39,7 @@ async function boundedBody(response: Response): Promise<string> {
   } finally { reader.releaseLock(); }
 }
 
-// Never import this module from a Client Component. Only synthetic rows and a bounded
+// Never import this module from a Client Component. Only validated pseudonymous rows and a bounded
 // integer threshold enter the fixed provider endpoint; no user prompts, tools or URLs.
 export async function requestGroqReport(config: LiveConfig, rows: readonly AttendanceRow[], threshold: number, fetcher: typeof fetch = fetch): Promise<LiveResult> {
   const started = Date.now();
@@ -53,7 +53,7 @@ export async function requestGroqReport(config: LiveConfig, rows: readonly Atten
         model: config.model, temperature: 0, max_completion_tokens: 1200, reasoning_effort: "low",
         response_format: { type: "json_schema", json_schema: { name: "attendance_report", strict: true, schema: outputSchema } },
         messages: [
-          { role: "system", content: "You are a bounded attendance analyst. Compute the report from the provided synthetic row array. Sum attended and eligible days. Flag IDs with nonzero eligibility and percentage strictly below threshold; classify zero eligibility as unknown. Sort IDs. Return only the requested JSON fields. No tools or external actions." },
+          { role: "system", content: "You are a bounded attendance analyst. Compute the report from the provided pseudonymous attendance row array. Sum attended and eligible days. Flag IDs with nonzero eligibility and percentage strictly below threshold; classify zero eligibility as unknown. Sort IDs. Return only the requested JSON fields. No tools or external actions." },
           { role: "user", content: JSON.stringify({ threshold, rows }) },
         ],
       }),
@@ -69,3 +69,4 @@ export async function requestGroqReport(config: LiveConfig, rows: readonly Atten
     return { ok: true, report, model: config.model, durationMs: Math.min(60_000, Date.now() - started) };
   } catch { return { ok: false, reason: signal.aborted ? "provider_timeout" : "invalid_provider_output" }; }
 }
+

@@ -219,3 +219,32 @@ button { cursor: pointer; }button:disabled { cursor: not-allowed; opacity: .5; }
   .decision-report .table-wrap{overflow:visible!important}.decision-report table{width:100%;min-width:0!important;border-collapse:collapse}.decision-report tr{break-inside:avoid}.decision-report th,.decision-report td{border-bottom:1px solid #ccc}
   .decision-report-counts{break-inside:avoid}.decision-report-meta code{white-space:normal;overflow-wrap:anywhere}.decision-report-head h2{font-size:20pt}.decision-report-note{font-size:9pt!important}
 }
+
+
+/* Product-first entry and bounded customer-data import. */
+.nav-demo{font-size:.85rem!important;color:var(--muted)!important}
+.product-source{margin-bottom:16px}
+.product-source h2{display:flex;align-items:center;gap:9px}
+.source-summary,.source-actions{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin:14px 0}
+.source-summary{padding:12px;border:1px solid var(--line);border-radius:6px}
+.source-summary svg{color:#62b88b}
+.source-summary span{font-size:.875rem;color:var(--muted)}
+.file-import{cursor:pointer;position:relative;display:inline-flex;gap:8px;align-items:center}
+.file-import input{position:absolute;inset:0;height:100%;width:100%;opacity:0;cursor:pointer}
+.file-import:focus-within{outline:2px solid var(--signal)}
+.product-source textarea,.product-source details input{width:100%;margin:9px 0}
+.source-note{font-size:.84rem;line-height:1.65}
+.source-note a,.product-source a{color:var(--signal)}
+.guest-panel .form-feedback{margin:14px 0}
+.voice-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:.8rem;color:var(--muted);padding:8px 0}
+.voice-controls select{width:auto;padding:5px 9px}
+.customer-connection-panel{border-top:1px solid var(--line);padding-top:20px;margin:20px 0}
+.connector-form{display:grid;gap:10px;max-width:640px;margin:14px 0}
+.connector-form label{font-size:.83rem;color:var(--muted)}
+.connector-form input,.guest-panel input[type="email"]{width:100%;padding:12px 14px;border:1px solid var(--line);border-radius:5px;background:var(--canvas);color:var(--text)}
+.connector-form input:focus,.guest-panel input[type="email"]:focus{outline:2px solid var(--signal);outline-offset:2px}
+.customer-connection-panel .entry-tabs button{display:inline-flex;align-items:center;gap:8px}
+.connector-form button{justify-self:start}
+.connector-tools>div{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--line)}
+.connector-tools>div span{flex:1;color:var(--muted);font-size:.8rem}
+.source-note a,.product-source a{color:var(--signal)}

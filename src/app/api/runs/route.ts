@@ -14,8 +14,9 @@ export async function POST(request: NextRequest) {
   try {
     enforceOrigin(request);
     const { id } = await requireSession(request);
-    const input = missionInputSchema.safeParse(await readJson(request));
+    const input = missionInputSchema.safeParse(await readJson(request,24_000));
     if (!input.success) throw new ApiError(400, "invalid_request");
     return json({ run: await createRun(id,input.data) }, 201);
   } catch (error) { return apiFailure(error); }
 }
+

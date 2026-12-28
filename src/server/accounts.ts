@@ -5,10 +5,11 @@ import { accountInput,accountSettings,syntheticEmail } from "@/domain/account";
 import { constantTimeCode,newToken } from "@/domain/session-security";
 import { ApiError,requireBackendConfig } from "./config";
 import { db } from "./db";
-import { createGuest } from "./sessions";
+import { createGuest,createProductWorkspace } from "./sessions";
+import {productAuthSettings,productAccountInput} from "@/domain/product";
 type Settings=NonNullable<ReturnType<typeof accountSettings>>;
 export const accountsAvailable=()=>!!accountSettings(process.env);
-async function provider(config:Settings,path:string,key:string,method:"POST"|"DELETE",body?:object) {
+async function provider(config:Pick<Settings,"url"|"publishable">,path:string,key:string,method:"POST"|"DELETE",body?:object) {
   try{
     const res=await fetch(config.url+"/auth/v1/"+path,{method,headers:{apikey:key,"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(8000)});
     if(!res.ok){await res.body?.cancel();throw new ApiError(res.status===429?429:400,res.status===429?"account_quota_reached":"account_credentials_rejected");}
@@ -42,9 +43,39 @@ export async function accountSession(input:z.infer<typeof accountInput>){
   await reserve("login-"+createHash("sha256").update(input.handle).digest("hex").slice(0,48),5);
   const parsed=z.object({user:userId}).safeParse(await provider(config,"token?grant_type=password",config.publishable,"POST",{email,password:input.password}));
   if(!parsed.success)throw new ApiError(403,"account_credentials_rejected");
-  const account=await db().demoAccount.findUnique({where:{authUserId:parsed.data.user.id},select:{handle:true,sessionId:true}});
-  if(!account||account.handle!==input.handle)throw new ApiError(403,"account_credentials_rejected");
+  const account=await db().demoAccount.findUnique({where:{authUserId:parsed.data.user.id},select:{handle:true,sessionId:true,kind:true}});
+  if(!account||account.kind!=="demo"||account.handle!==input.handle)throw new ApiError(403,"account_credentials_rejected");
   const {token,hash}=newToken(),expiresAt=new Date(Date.now()+8*3600000);
   await db().demoSession.update({where:{id:account.sessionId},data:{tokenHash:hash,expiresAt}});
   return {token,expiresAt};
+}
+
+
+export const productAccountsAvailable=()=>!!productAuthSettings(process.env);
+export async function productAccountSession(input:z.infer<typeof productAccountInput>){
+  const backend=requireBackendConfig(),config=productAuthSettings(process.env);
+  if(!config)throw new ApiError(503,"product_account_not_configured");
+  const digest=createHash("sha256").update(input.email).digest("hex").slice(0,44);
+  if(input.action==="signup"){
+    await reserve("product-signup",10);
+    await reserve("signup-"+digest,3);
+    // Public signup, no admin create and no bypass of confirmation. Never create
+    // a product workspace from a signup response (which may be obfuscated).
+    await provider(config,"signup?redirect_to="+encodeURIComponent(backend.origin+"/auth/confirmed"),config.publishable,"POST",{email:input.email,password:input.password});
+    return {pending:true as const};
+  }
+  await reserve("product-login",60);
+  await reserve("product-login-"+digest,5);
+  const parsed=z.object({user:z.object({id:z.uuid(),email:z.email(),email_confirmed_at:z.string().min(1)})}).safeParse(await provider(config,"token?grant_type=password",config.publishable,"POST",{email:input.email,password:input.password}));
+  if(!parsed.success||parsed.data.user.email.toLowerCase()!==input.email||!Number.isFinite(Date.parse(parsed.data.user.email_confirmed_at)))throw new ApiError(400,"account_credentials_rejected");
+  const authUserId=parsed.data.user.id;
+  let account=await db().demoAccount.findUnique({where:{authUserId},select:{kind:true,sessionId:true}});
+  if(!account){
+    try{return {pending:false as const,...await createProductWorkspace(authUserId)};}
+    catch(error){account=await db().demoAccount.findUnique({where:{authUserId},select:{kind:true,sessionId:true}});if(!account)throw error;}
+  }
+  if(account.kind!=="product")throw new ApiError(403,"account_credentials_rejected");
+  const {token,hash}=newToken(),expiresAt=new Date(Date.now()+8*3600000);
+  await db().demoSession.update({where:{id:account.sessionId},data:{tokenHash:hash,expiresAt}});
+  return {pending:false as const,token,expiresAt};
 }

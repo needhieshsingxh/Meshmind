@@ -34,19 +34,20 @@ export function DecisionReport({packet}:{packet:DecisionPacket}){
   }
   return <section className="decision-report customer-panel" aria-label={t("Verified follow-up report","सत्यापित अनुवर्ती रिपोर्ट")}>
     <div className="decision-report-head">
-      <div><h2>{t("Verified follow-up report","सत्यापित अनुवर्ती रिपोर्ट")}</h2><p className="muted">{t("Synthetic records only. Review the evidence before deciding on any action.","केवल नमूना रिकॉर्ड। कोई निर्णय लेने से पहले साक्ष्य देखें।")}</p></div>
+      <div><h2>{t("Verified follow-up report","सत्यापित अनुवर्ती रिपोर्ट")}</h2><p className="muted">{packet.customer?t("Your pseudonymous dataset. Review evidence before any action.","आपका छद्मनाम डेटा। कार्रवाई से पहले साक्ष्य देखें।"):t("Synthetic records only. Review the evidence before deciding on any action.","केवल नमूना रिकॉर्ड। कोई निर्णय लेने से पहले साक्ष्य देखें।")}</p></div>
       <div className="decision-report-actions"><button type="button" className="secondary-button" onClick={download}><Download size={16}/> {t("Download CSV","CSV डाउनलोड करें")}</button><button type="button" className="secondary-button" onClick={()=>window.print()}><Printer size={16}/> {t("Print report","रिपोर्ट प्रिंट करें")}</button></div>
     </div>
-    <div className="decision-report-meta"><span><CheckCircle2 size={16}/> {packet.checksPassed} {t("independent checks passed","स्वतंत्र जाँच सफल")}</span><code>{packet.fixtureVersion} · {packet.mode==="fixture"?t("Fixture","नमूना"):t("Live analyst","लाइव विश्लेषक")} · {packet.depth}</code><code>{t("Run","मिशन")} {packet.runId}</code></div>
+    <div className="decision-report-meta"><span><CheckCircle2 size={16}/> {packet.checksPassed} {t("independent checks passed","स्वतंत्र जाँच सफल")}</span><code>{packet.fixtureVersion} · {packet.mode==="fixture"?packet.customer?t("Verified calculation","सत्यापित गणना"):t("Fixture","नमूना"):t("Live analyst","लाइव विश्लेषक")} · {packet.depth}</code><code>{t("Run","मिशन")} {packet.runId}</code></div>
     <dl className="decision-report-counts">
       <div><dt>{t("Weighted attendance","भारित उपस्थिति")}</dt><dd>{report.eligible?(100*report.attended/report.eligible).toFixed(1)+"%":t("Unknown","अज्ञात")}</dd><small>{report.attended}/{report.eligible} {t("eligible days","पात्र दिन")}</small></div>
       <div><dt>{t("Below threshold","सीमा से कम")} ({report.threshold}%)</dt><dd>{count("below_threshold")}</dd><small>{t("Review attendance","उपस्थिति की समीक्षा")}</small></div>
       <div><dt>{t("Unknown attendance","अज्ञात उपस्थिति")}</dt><dd>{count("unknown_denominator")}</dd><small>{t("Resolve missing denominator","पात्र दिन जाँचें")}</small></div>
     </dl>
     {packet.rows.length?<div className="table-wrap"><table>
-      <thead><tr><th>{t("Synthetic ID","नमूना आईडी")}</th><th>{t("Attended / eligible","उपस्थित / पात्र")}</th><th>{t("Attendance","उपस्थिति")}</th><th>{t("Reason / Suggested next step","कारण / सुझाया अगला कदम")}</th></tr></thead>
+      <thead><tr><th>{packet.customer?t("Record ID","रिकॉर्ड आईडी"):t("Synthetic ID","नमूना आईडी")}</th><th>{t("Attended / eligible","उपस्थित / पात्र")}</th><th>{t("Attendance","उपस्थिति")}</th><th>{t("Reason / Suggested next step","कारण / सुझाया अगला कदम")}</th></tr></thead>
       <tbody>{packet.rows.map(row=><tr key={row.id}><td><code>{row.id}</code></td><td>{row.attended} / {row.eligible}</td><td>{row.attendance===null?t("Unknown","अज्ञात"):row.attendance+"%"}</td><td>{row.reason==="below_threshold"?t("Below threshold — review attendance record","सीमा से कम — उपस्थिति रिकॉर्ड की समीक्षा करें"):t("No eligible days — validate source data; do not treat as absent","कोई पात्र दिन नहीं — स्रोत डेटा जाँचें; अनुपस्थित न मानें")}</td></tr>)}</tbody>
     </table></div>:<p>{t("No flagged or unknown records. No follow-up suggested.","कोई चिह्नित या अज्ञात रिकॉर्ड नहीं। अनुवर्ती कार्रवाई आवश्यक नहीं।")}</p>}
     <p className="decision-report-note">{t("Percentages are rounded for display; classifications use exact counts. This export is a derived summary of the verified run, not a signed certificate. No messages or external actions are sent.","प्रतिशत दिखाने के लिए गोल किए गए हैं; वर्गीकरण सटीक गिनती पर आधारित है। यह सत्यापित मिशन का सारांश है, हस्ताक्षरित प्रमाणपत्र नहीं। कोई संदेश या बाहरी कार्रवाई नहीं भेजी जाती।")}</p>
   </section>;
 }
+

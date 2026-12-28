@@ -27,3 +27,7 @@ Sources verified 27 Dec 2026:
 - https://console.groq.com/docs/speech-to-text
 - https://console.groq.com/docs/api-reference
 - https://console.groq.com/docs/rate-limits (exact user organization limits still unverified)
+
+
+## 28 December: voice update (current)
+Push-to-talk now uses MediaRecorder and Groq Whisper translation (automatic detection for supported spoken languages, English command output), with explicit consent, 18 seconds/2 MB limit, editable transcript, and no auto-run. Groq key + GROQ_VOICE_ENABLED, browser permission and HTTPS/localhost required. No stored audio. English/Hindi browser speech fallback when provider absent. Primary UI remains English/Hindi rather than full translation. Next client routing requires same-origin microphone permission from initial page; fixed and tested with Chromium fake audio input and mock translation provider.

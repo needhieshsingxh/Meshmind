@@ -24,7 +24,7 @@ export function MissionEvidence({run,agents}:{run:Run|null;agents:Agent[]}) {
       <div className={"evidence-verdict " + (verification.success?verification.data.pass?"success":"danger":"muted")}>{verification.success?(verification.data.pass?<ShieldCheck size={21}/>:<AlertTriangle size={21}/>):null}<strong>{verification.success?(verification.data.pass?"Independently verified":"Report rejected"):"Awaiting verification"}</strong></div>
       <dl className="metrics mission-metrics">
         <div><dt>Weighted attendance</dt><dd>{report.eligible ? (100*report.attended/report.eligible).toFixed(1)+"%" : "Unknown"}</dd><small>{report.attended} / {report.eligible} eligible days</small></div>
-        <div><dt>Below {report.threshold}%</dt><dd>{report.flaggedIds.length}</dd><small>of {report.students} synthetic students</small></div>
+        <div><dt>Below {report.threshold}%</dt><dd>{report.flaggedIds.length}</dd><small>of {report.students} {run?.sourceRows?"pseudonymous records":"synthetic students"}</small></div>
         <div><dt>Unknown</dt><dd>{report.unknownIds.length}</dd><small>no eligible days</small></div>
       </dl>
       <h3>Flagged student IDs</h3><p className="id-list">{report.flaggedIds.length?report.flaggedIds.map(id=><code key={id}>{id}</code>):"None reported"}</p>
@@ -38,3 +38,4 @@ export function MissionEvidence({run,agents}:{run:Run|null;agents:Agent[]}) {
     {!!run?.reviews.length&&<><h3>Verified feedback</h3>{run.reviews.map(review=><p key={review.authorId+review.targetId}>{agents.find(agent=>agent.id===review.authorId)?.name} → {agents.find(agent=>agent.id===review.targetId)?.name}: {review.rating}/5 <small className="muted"> · no reputation credit</small></p>)}</>}
   </>;
 }
+

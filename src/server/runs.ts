@@ -1,5 +1,5 @@
 import "server-only";
-import { createPublicKey, createPrivateKey, generateKeyPairSync, randomUUID } from "node:crypto";
+import { createHash, createPublicKey, createPrivateKey, generateKeyPairSync, randomUUID } from "node:crypto";
 import { z } from "zod";
 import type { Agent, Prisma, Run, RunState } from "../generated/prisma/client";
 import { db } from "./db";
@@ -7,10 +7,11 @@ import { ApiError, requireBackendConfig } from "./config";
 import { lockActiveSession } from "./sessions";
 import { decryptKey, encryptKey } from "@/domain/session-security";
 import { discover, discoverTeam, type AgentProfile, type Permission } from "@/domain/discovery";
-import { analyzeAttendance, verifyAttendance } from "@/domain/attendance";
+import { analyzeAttendance, verifyAttendance, type AttendanceRow } from "@/domain/attendance";
 import { fingerprint, signEnvelope, verifyEnvelope } from "@/domain/signatures";
 import { recordReputation, reviewEligibility, score, type ReputationEvent } from "@/domain/reputation";
 import { attendanceFixture, fixtureVersion } from "@/fixtures/attendance";
+import { customerDatasetVersion,sourceRows as getSourceRows } from "@/domain/product";
 import { missionInputSchema, type MissionInput, type AttackEvidence } from "@/domain/mission";
 import { liveConfig, requestGroqReport, type LiveConfig, type LiveResult } from "@/domain/groq-client";
 
@@ -44,11 +45,11 @@ export async function listAgents(sessionId: string) {
   return db().$transaction(tx => loadProfiles(tx, sessionId));
 }
 export async function listRuns(sessionId: string) {
-  return db().run.findMany({ where: { sessionId }, orderBy: { createdAt: "desc" }, take: 10,
+  return db().run.findMany({ where: { sessionId }, orderBy: { createdAt: "desc" }, take: 100,
     select: { id: true, state: true, version: true, mode: true, scenario: true, depth: true, reviewedAt: true, threshold: true, createdAt: true, cancelledAt: true } });
 }
 const detailSelect = {
-  id: true, state: true, version: true, fixtureVersion: true, mode: true, scenario: true, depth: true, reviewedAt: true, liveAttempts: true, threshold: true, report: true, verification: true, discovery: true, createdAt: true, cancelledAt: true,
+  id: true, state: true, version: true, fixtureVersion: true, sourceRows:true,sourceDigest:true, mode: true, scenario: true, depth: true, reviewedAt: true, liveAttempts: true, threshold: true, report: true, verification: true, discovery: true, createdAt: true, cancelledAt: true,
   assignments: { select: { role: true, reason: true, agentId: true, agent: { select: { name: true, slug: true } } } },
   events: { orderBy: { sequence: "asc" as const }, select: { id: true, sequence: true, kind: true, agentId: true, reason: true, accepted: true, envelope: true, evidence: true, createdAt: true } },
   reputation: { select: { agentId: true, delta: true, decision: true } },
@@ -177,18 +178,35 @@ async function fakeReviewProbe(tx: Prisma.TransactionClient, run: Run) {
     {label:"Zero review records created and scores unchanged",pass:count === 0 && unchanged},
   ]);
 }
+function digestRows(rows:readonly AttendanceRow[]) {
+  return createHash("sha256").update(JSON.stringify(rows.map(row=>[row.id,row.attended,row.eligible]))).digest("hex");
+}
+function runRows(run:Run){
+  const rows=getSourceRows(run,attendanceFixture,fixtureVersion);
+  if(run.fixtureVersion===customerDatasetVersion&&digestRows(rows)!==run.sourceDigest)throw new ApiError(409,"source_integrity_failed");
+  return rows;
+}
 export async function createRun(sessionId: string, options: MissionInput = missionInputSchema.parse({})) {
-  const { scenario, mode, threshold, depth } = missionInputSchema.parse(options);
+  const { scenario, mode, threshold, depth,sourceRows } = missionInputSchema.parse(options);
   if (mode === "live" && !liveConfig(process.env)) throw new ApiError(503, "live_not_enabled");
   const runId = await db().$transaction(async tx => {
     await lockActiveSession(tx, sessionId);
+    const account=await tx.demoAccount.findUnique({where:{sessionId},select:{kind:true}});
+    const product=account?.kind==="product";
+    if(product&&scenario!=="normal")throw new ApiError(403,"security_tests_in_demo_only");
+    if(product&&!sourceRows)throw new ApiError(400,"customer_data_required");
+    if(!product&&sourceRows)throw new ApiError(403,"customer_account_required");
     if (await tx.run.count({ where: { sessionId, state: { in: activeStates } } })) throw new ApiError(409, "active_run_exists");
-    if (mode === "live" && await tx.run.count({ where: {sessionId, mode:"live"} }) >= 3) throw new ApiError(429, "live_quota_reached");
-    const reserved = await tx.demoSession.updateMany({ where: { id: sessionId, runCount: { lt: 10 } }, data: { runCount: { increment: 1 } } });
-    if (reserved.count !== 1) throw new ApiError(429, "run_quota_reached");
+    if (mode === "live" && await tx.run.count({ where: {sessionId, mode:"live",...(product?{createdAt:{gte:new Date(Date.now()-86400000)}}:{})} }) >= 3) throw new ApiError(429, "live_quota_reached");
+    if(product){
+      if(await tx.run.count({where:{sessionId,createdAt:{gte:new Date(Date.now()-86400000)}}})>=15||await tx.run.count({where:{sessionId}})>=200)throw new ApiError(429,"run_quota_reached");
+    }else{
+      const reserved = await tx.demoSession.updateMany({ where: { id: sessionId, runCount: { lt: 10 } }, data: { runCount: { increment: 1 } } });
+      if (reserved.count !== 1) throw new ApiError(429, "run_quota_reached");
+    }
     if (scenario === "impersonation" || scenario === "fake-reviews") await ensureAttackActors(tx, sessionId);
-    const run = await tx.run.create({ data: { sessionId, fixtureVersion, mode, scenario, threshold, depth } });
-    await logEvent(tx, run, { kind: "mission_created", reason: scenario === "normal" ? "Synthetic attendance mission accepted" : "Isolated security scenario accepted", accepted: true, evidence: {scenario, mode, threshold, depth} });
+    const run = await tx.run.create({ data: { sessionId, fixtureVersion:sourceRows?customerDatasetVersion:fixtureVersion, mode, scenario, threshold, depth,...(sourceRows?{sourceRows,sourceDigest:digestRows(sourceRows)}:{}) } });
+    await logEvent(tx, run, { kind: "mission_created", reason: scenario === "normal" ? (sourceRows?"Customer attendance snapshot accepted":"Synthetic attendance mission accepted") : "Isolated security scenario accepted", accepted: true, evidence: {scenario, mode, threshold, depth,source:run.fixtureVersion,...(run.sourceDigest?{sourceDigest:run.sourceDigest}:{})} });
     return run.id;
   });
   return getRun(sessionId, runId);
@@ -198,7 +216,7 @@ function domainProfile(profile: Awaited<ReturnType<typeof loadProfiles>>[number]
   return { ...profile, scopeId };
 }
 
-type Lease = { id: string; version: number; threshold: number; config: LiveConfig };
+type Lease = { id: string; version: number; threshold: number; config: LiveConfig;rows:AttendanceRow[] };
 async function acquireLiveLease(tx: Prisma.TransactionClient, run: Run): Promise<Lease | null> {
   if (run.leaseId && run.leaseUntil && run.leaseUntil > new Date()) throw new ApiError(409, "run_busy");
   const config = liveConfig(process.env);
@@ -220,7 +238,7 @@ async function acquireLiveLease(tx: Prisma.TransactionClient, run: Run): Promise
   const id = randomUUID();
   await tx.run.update({ where: {id:run.id}, data:{leaseId:id, leaseUntil:new Date(Date.now()+30_000), liveAttempts:1, version:{increment:1}} });
   await logEvent(tx, run, { kind: "inference_started", accepted: true, reason: "Bounded live analyst inference reserved", evidence: { model: config.model, attempt: 1 } });
-  return { id, threshold:run.threshold, version:run.version+1, config };
+  return { id, threshold:run.threshold, version:run.version+1, config,rows:runRows(run) };
 }
 async function finishLive(sessionId: string, runId: string, lease: Lease, result: LiveResult) {
   await db().$transaction(async tx => {
@@ -269,7 +287,7 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
           { agentId: team.verifier.selected.id, role: "VERIFIER" as const, reason: "Independent eligible verifier; stable ID tie-break" },
         ];
         await tx.assignment.createMany({ data: assignments.map(assignment => ({ ...assignment, sessionId, runId })) });
-        await signedAction(tx, run, "PLANNER", "mission:plan", "delegate", { fixtureVersion: run.fixtureVersion, assignments }, "Verified planner delegated mission to discovered agents");
+        await signedAction(tx, run, "PLANNER", "mission:plan", "delegate", { fixtureVersion: run.fixtureVersion, ...(run.sourceDigest?{sourceDigest:run.sourceDigest}:{}), assignments }, "Verified planner delegated mission to discovered agents");
         patch = { state: "ANALYZING", discovery: { analyst: team.analyst.candidates, verifier: team.verifier.candidates } };
         break;
       }
@@ -279,7 +297,7 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
           patch = { state: passed ? "REJECTED" : "FAILED" };
           break;
         }
-        const baseline = analyzeAttendance(attendanceFixture, run.threshold);
+        const baseline = analyzeAttendance(runRows(run), run.threshold);
         const report = run.scenario === "bad-work" ? { ...baseline, eligible: baseline.eligible + 7, flaggedIds: [] } : baseline;
         await signedAction(tx, run, "ANALYST", "attendance:read", "submit_report", report, "Signed structured report received");
         patch = { state: "VERIFYING", report };
@@ -287,7 +305,7 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
       }
       case "VERIFYING": {
         const before = run.scenario === "bad-work" ? await loadProfiles(tx, sessionId) : null;
-        const verification = verifyAttendance(attendanceFixture, run.report, run.threshold, run.depth==="thorough"?"thorough":"standard");
+        const verification = verifyAttendance(runRows(run), run.report, run.threshold, run.depth==="thorough"?"thorough":"standard");
         await signedAction(tx, run, "VERIFIER", "report:verify", "verify_report", verification, verification.pass ? "Independent evidence checks passed" : "Independent evidence checks failed");
         // Attributable report was signed and assigned in the previous committed transition.
         const assignments = await tx.assignment.findMany({ where: { sessionId, runId } });
@@ -329,7 +347,7 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
     return null;
   }, {timeout:25_000});
   if (lease) {
-    const result = await requestGroqReport(lease.config, attendanceFixture, lease.threshold);
+    const result = await requestGroqReport(lease.config, lease.rows, lease.threshold);
     await finishLive(sessionId, runId, lease, result);
   }
   return getRun(sessionId, runId);
@@ -366,3 +384,4 @@ export async function acknowledgeRun(sessionId:string,runId:string) {
   });
   return getRun(sessionId,runId);
 }
+

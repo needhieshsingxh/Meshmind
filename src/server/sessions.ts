@@ -15,7 +15,7 @@ export async function currentSession(request: NextRequest) {
   const token = request.cookies.get(SESSION_COOKIE)?.value;
   const hash = token ? tokenHash(token) : null;
   if (!hash) return null;
-  return db().demoSession.findFirst({ where: { tokenHash: hash, expiresAt: { gt: new Date() } }, select: { id: true, expiresAt: true } });
+  return db().demoSession.findFirst({ where: { tokenHash: hash, expiresAt: { gt: new Date() } }, select: { id: true, expiresAt: true, account: {select:{kind:true}} } });
 }
 export async function requireSession(request: NextRequest) {
   const session = await currentSession(request);
@@ -28,9 +28,25 @@ export async function lockActiveSession(tx: Prisma.TransactionClient, sessionId:
   const rows = await tx.$queryRaw<{ id: string }[]>`SELECT id FROM "meshmind"."DemoSession" WHERE id = ${sessionId}::uuid AND "expiresAt" > NOW() FOR UPDATE`;
   if (rows.length !== 1) throw new ApiError(401, "session_expired");
 }
-export async function createGuest(accessCode: string, account?:{authUserId:string;handle:string}) {
+type AccountMapping={authUserId:string;handle:string;kind?:"demo"|"product"};
+export async function createGuest(accessCode: string, account?:AccountMapping) {
   const config = requireBackendConfig();
-  if (!constantTimeCode(accessCode, config.accessCode)) throw new ApiError(403, "invalid_access_code");
+  if (!constantTimeCode(accessCode, config.accessCode) && !(process.env.MESHMIND_PUBLIC_DEMO_ENABLED==="true"&&!accessCode&&!account)) throw new ApiError(403, "invalid_access_code");
+  return createScopedSession(account);
+}
+// Only called after a successful verified provider password grant.
+export function createProductWorkspace(authUserId:string) {
+  return createScopedSession({authUserId,handle:"p-"+authUserId.replaceAll("-","").slice(0,22),kind:"product"});
+}
+export async function resetDemo(sessionId:string) {
+  const session=await db().demoSession.findUnique({where:{id:sessionId},select:{account:true}});
+  if(!session||session.account)throw new ApiError(403,"demo_reset_requires_guest");
+  const fresh=await createScopedSession();
+  await revokeSession(sessionId);
+  return fresh;
+}
+async function createScopedSession(account?:AccountMapping) {
+  const config = requireBackendConfig();
   const id = randomUUID();
   const { token, hash } = newToken();
   const now = new Date();
@@ -39,7 +55,7 @@ export async function createGuest(accessCode: string, account?:{authUserId:strin
   await db().$transaction(async tx => {
     const quota = await tx.$queryRaw<{ counter: number }[]>`
       INSERT INTO "meshmind"."QuotaWindow" ("scope", "windowAt", "counter")
-      VALUES ('demo-create', ${windowAt}, 1)
+      VALUES (${account?.kind==='product'?'product-create':'demo-create'}, ${windowAt}, 1)
       ON CONFLICT ("scope", "windowAt") DO UPDATE SET "counter" = "QuotaWindow"."counter" + 1
       WHERE "QuotaWindow"."counter" < ${MAX_SESSIONS_PER_HOUR}
       RETURNING "counter"`;
@@ -64,3 +80,4 @@ export async function createGuest(accessCode: string, account?:{authUserId:strin
 export async function revokeSession(sessionId: string) {
   await db().demoSession.updateMany({ where: { id: sessionId }, data: { expiresAt: new Date() } });
 }
+

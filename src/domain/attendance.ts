@@ -6,7 +6,7 @@ const rowSchema = z.object({
   attended: z.number().int().min(0).max(366),
   eligible: z.number().int().min(0).max(366),
 }).strict().refine(row => row.attended <= row.eligible, "Attended days cannot exceed eligible days");
-const datasetSchema = z.array(rowSchema).min(1).max(100).refine(
+export const datasetSchema = z.array(rowSchema).min(1).max(100).refine(
   rows => new Set(rows.map(row => row.id)).size === rows.length,
   "Student IDs must be unique",
 );
@@ -78,3 +78,4 @@ export function verifyAttendance(input: unknown, submitted: unknown, threshold =
   }
   return { pass: checks.every(check => check.pass), expected, actual, checks };
 }
+

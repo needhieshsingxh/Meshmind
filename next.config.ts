@@ -10,12 +10,13 @@ const nextConfig: NextConfig = {
         { key: "Content-Security-Policy", value: "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'" },
         { key: "X-Frame-Options", value: "DENY" },
         { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
-        { key: "Permissions-Policy", value: "camera=(), geolocation=(), microphone=()" },
+        { key: "Permissions-Policy", value: "camera=(), geolocation=(), microphone=(self)" },
       ],
-    }, {
-      source: "/workspace",
-      headers: [{ key: "Permissions-Policy", value: "camera=(), geolocation=(), microphone=(self)" }],
+    },{
+      source:"/auth/confirmed",
+      headers:[{key:"Referrer-Policy",value:"no-referrer"},{key:"Cache-Control",value:"no-store"}],
     }];
   },
 };
 export default nextConfig;
+

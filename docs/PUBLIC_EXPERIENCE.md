@@ -35,3 +35,7 @@ The detached WebGL sculpture was rejected as decorative and unrelated to the sta
 
 ### Autoplay refinement (user feedback)
 Remove the separate pause/play control. While visible, motion automatically cycles every 3 seconds (previously 3.4 seconds); clicking a node or stage selects it and restarts that stage's cycle. Connection packets move in 1.5 seconds (previously 1.8 seconds). Preserve browser reduced-motion preference, keyboard selection and offscreen/background suspension. No change to workspace stop controls or mission execution.
+
+
+## 28 December: product-first change (current)
+This supersedes earlier demo-first signup proposals. Homepage uses Create Account and Sign in as main actions, a subtle demo link, and the original animated illustration. /workspace requires a verified product account, /demo is synthetic guest-only with separate reset; /preview remains read-only. Supabase public email signup + Confirm Email is required. No admin key for real signups. Product users cannot execute guest attacks or reset their account through demo. No password recovery UI yet.
