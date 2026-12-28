@@ -9,7 +9,7 @@ import { requireSession } from "@/server/sessions";
 export const runtime = "nodejs";
 
 export async function GET(request: NextRequest) {
-  const origin = process.env.APP_ORIGIN ?? "http://localhost:3000";
+  const origin = (process.env.APP_ORIGIN ?? request.nextUrl.origin).replace(/\/$/, "");
   const redirectBack = (status: string, provider = "google_drive") =>
     NextResponse.redirect(`${origin}/workspace?tab=integrations&oauth=${encodeURIComponent(status)}&provider=${encodeURIComponent(provider)}`);
 
@@ -32,8 +32,9 @@ export async function GET(request: NextRequest) {
     if (!record) return redirectBack("invalid_state");
 
     const provider = record.provider as "google_drive" | "gmail";
-    // Consume state immediately (one-time use)
-    await db().oAuthState.delete({ where: { stateHash } });
+    // Consume state atomically (one-time use) so double callbacks cannot replay or 500.
+    const consumed = await db().oAuthState.deleteMany({ where: { stateHash, sessionId: session.id } });
+    if (consumed.count !== 1) return redirectBack("invalid_state", provider);
     const keySecret = requireBackendConfig().keySecret;
     const codeVerifier = decryptKey(record.codeVerifierEnc, `oauth:${session.id}:${provider}`, keySecret);
 

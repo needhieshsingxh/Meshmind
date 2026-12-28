@@ -65,6 +65,7 @@ type OAuthInfo = {
   provider: string;
   configured: boolean;
   available: boolean;
+  oauthConfigured?: boolean;
   credentialsPresent?: boolean;
   routesImplemented?: boolean;
   scopes: string[];
@@ -85,7 +86,7 @@ const OAUTH_MESSAGES: Record<string, { ok: boolean; text: string }> = {
   connected: { ok: true, text: "OAuth connected successfully (read-only). Click Test to inspect your items and authorize for missions." },
   denied: { ok: false, text: "OAuth authorization was cancelled or denied in Google sign-in." },
   not_configured: { ok: false, text: "Google OAuth environment variables are not configured on this server." },
-  redirect_uri_invalid: { ok: false, text: "GOOGLE_OAUTH_REDIRECT_URI must match {APP_ORIGIN}/api/integrations/google/callback." },
+  redirect_uri_invalid: { ok: false, text: "OAuth redirect URI does not match the expected /api/integrations/<provider>/callback endpoint." },
   invalid_state: { ok: false, text: "OAuth session expired or state check failed. Start Connect again." },
   token_exchange_failed: { ok: false, text: "Google token exchange failed. Check client secret and authorized redirect URI in Google Cloud Console." },
   scope_mismatch: { ok: false, text: "Requested read-only scope was not granted. Re-run Connect and approve read-only access." },
@@ -152,7 +153,8 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
     const oauthResult = params.get("oauth");
     if (oauthResult) {
       const mapped = OAUTH_MESSAGES[oauthResult] ?? { ok: false, text: `OAuth returned status: ${oauthResult}` };
-      const providerLabel = params.get("provider") === "gmail" ? "Gmail" : params.get("provider") === "google_drive" ? "Google Drive" : "OAuth";
+      const rawProvider = params.get("provider");
+      const providerLabel = rawProvider === "gmail" ? "Gmail" : rawProvider === "google_drive" ? "Google Drive" : rawProvider === "notion" ? "Notion" : "OAuth";
       const frame = requestAnimationFrame(() => setOauthBanner({ ok: mapped.ok, text: `${providerLabel}: ${mapped.text}` }));
       params.delete("oauth");
       params.delete("provider");
@@ -435,8 +437,9 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
           const oauthInfo = oauthByProvider.get(entry.id);
           const isOauthConfigured = entry.authMode === "oauth_pkce" && !!oauthInfo?.configured;
           const isOauthMissing = entry.authMode === "oauth_pkce" && !isOauthConfigured;
-          const pillClass = connected ? "connected" : isOauthMissing ? "setup_required" : isOauthConfigured ? "ready" : matches.length ? "disconnected" : "disconnected";
-          const pillLabel = connected ? "Connected" : isOauthMissing ? "Setup required" : isOauthConfigured ? "Ready" : matches.length ? `${matches.length} saved` : "Available";
+          const isNotionOauthReady = entry.id === "notion" && !!oauthInfo?.oauthConfigured;
+          const pillClass = connected ? "connected" : isOauthMissing ? "setup_required" : (isOauthConfigured || isNotionOauthReady) ? "ready" : matches.length ? "disconnected" : "disconnected";
+          const pillLabel = connected ? "Connected" : isOauthMissing ? "Setup required" : (isOauthConfigured || isNotionOauthReady) ? "Ready" : matches.length ? `${matches.length} saved` : "Available";
 
           return (
             <article key={entry.id} className="connector-card">
@@ -459,6 +462,15 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
                     </a>
                     <button type="button" className="secondary-button" style={{ padding: "7px 10px", fontSize: 12 }} onClick={() => openConnectModal(entry)}>
                       Details
+                    </button>
+                  </>
+                ) : isNotionOauthReady && !connected ? (
+                  <>
+                    <a className="primary-button" style={{ padding: "7px 12px", fontSize: 12 }} href="/api/integrations/notion">
+                      Connect Notion
+                    </a>
+                    <button type="button" className="secondary-button" style={{ padding: "7px 10px", fontSize: 12 }} onClick={() => openConnectModal(entry)}>
+                      Manual token
                     </button>
                   </>
                 ) : (
@@ -729,6 +741,20 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
               </div>
             ) : (
               <form className="connector-form" onSubmit={saveModal}>
+                {modalEntry.id === "notion" && oauthByProvider.get("notion")?.oauthConfigured && (
+                  <div className="panel-card" style={{ marginBottom: 6 }}>
+                    <div className="connection-item-head" style={{ marginBottom: 6 }}>
+                      <strong>One-click Notion OAuth</strong>
+                      <span className="status-pill status-ready">Ready</span>
+                    </div>
+                    <p className="muted" style={{ fontSize: 12, marginBottom: 8 }}>
+                      Authorize via Notion&apos;s public OAuth flow. Meshmind keeps operations read-only and stores the access token encrypted with AES-256-GCM.
+                    </p>
+                    <a className="primary-button" style={{ fontSize: 13, padding: "8px 14px" }} href="/api/integrations/notion">
+                      Connect with Notion OAuth
+                    </a>
+                  </div>
+                )}
                 <details style={{ marginBottom: 4 }}>
                   <summary>Setup instructions for {modalEntry.name}</summary>
                   <ol style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 12, color: "var(--muted)", display: "grid", gap: 4 }}>

@@ -130,15 +130,40 @@ function safeConnectionDto(row: {
 
 export type ConnectionDto = ReturnType<typeof safeConnectionDto>;
 
-function isValidGoogleRedirectUri(uri: string | undefined): boolean {
+function isValidOAuthCallbackUri(uri: string | undefined, expectedPath: string): boolean {
   if (!uri?.trim()) return false;
   try {
     const parsed = new URL(uri.trim());
     const localHttp = parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname);
-    return (parsed.protocol === "https:" || localHttp) && parsed.pathname === "/api/integrations/google/callback" && !parsed.search && !parsed.hash;
+    return (parsed.protocol === "https:" || localHttp) && parsed.pathname === expectedPath && !parsed.search && !parsed.hash;
   } catch {
     return false;
   }
+}
+
+export function notionOAuthStatus(env: Record<string, string | undefined> = process.env) {
+  const clientId = env.NOTION_OAUTH_CLIENT_ID?.trim() ?? "";
+  const clientSecret = env.NOTION_OAUTH_CLIENT_SECRET?.trim() ?? "";
+  const redirectUri = env.NOTION_OAUTH_REDIRECT_URI?.trim() ?? "";
+  const credentialsPresent = !!(clientId && clientSecret && redirectUri);
+  const redirectValid = isValidOAuthCallbackUri(redirectUri, "/api/integrations/notion/callback");
+  const configured = credentialsPresent && redirectValid;
+
+  return {
+    provider: "notion",
+    configured,
+    available: true,
+    oauthConfigured: configured,
+    credentialsPresent,
+    redirectValid,
+    routesImplemented: true,
+    scopes: ["read_content"],
+    setupNote: configured
+      ? "Notion OAuth ready — click Connect Notion to authorize read-only workspace access, or use a manual internal integration token below."
+      : credentialsPresent && !redirectValid
+        ? "NOTION_OAUTH_REDIRECT_URI must be an HTTPS URL (or localhost HTTP) ending with /api/integrations/notion/callback. Manual token fallback remains available."
+        : "Connect immediately with a Notion Internal Integration Secret (Read content only), or set NOTION_OAUTH_CLIENT_ID, NOTION_OAUTH_CLIENT_SECRET, and NOTION_OAUTH_REDIRECT_URI for one-click OAuth.",
+  };
 }
 
 export function googleDriveOAuthStatus(env: Record<string, string | undefined> = process.env) {
@@ -146,7 +171,7 @@ export function googleDriveOAuthStatus(env: Record<string, string | undefined> =
   const clientSecret = env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() ?? "";
   const redirectUri = env.GOOGLE_OAUTH_REDIRECT_URI?.trim() ?? "";
   const credentialsPresent = !!(clientId && clientSecret && redirectUri);
-  const redirectValid = isValidGoogleRedirectUri(redirectUri);
+  const redirectValid = isValidOAuthCallbackUri(redirectUri, "/api/integrations/google/callback");
   const configured = credentialsPresent && redirectValid;
 
   return {
@@ -170,7 +195,7 @@ export function connectorOAuthStatus(env: Record<string, string | undefined> = p
   const clientSecret = env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() ?? "";
   const redirectUri = env.GOOGLE_OAUTH_REDIRECT_URI?.trim() ?? "";
   const googlePresent = !!(clientId && clientSecret && redirectUri);
-  const redirectValid = isValidGoogleRedirectUri(redirectUri);
+  const redirectValid = isValidOAuthCallbackUri(redirectUri, "/api/integrations/google/callback");
   const googleConfigured = googlePresent && redirectValid;
   const githubPresent = !!(env.GITHUB_OAUTH_CLIENT_ID?.trim() && env.GITHUB_OAUTH_CLIENT_SECRET?.trim());
   return [
@@ -198,15 +223,7 @@ export function connectorOAuthStatus(env: Record<string, string | undefined> = p
       scopes: ["repo:read", "metadata:read"],
       setupNote: "Connect immediately with a fine-grained read-only GitHub Personal Access Token (Metadata/Contents/Issues read).",
     },
-    {
-      provider: "notion",
-      configured: true,
-      available: true,
-      credentialsPresent: true,
-      routesImplemented: false,
-      scopes: ["read_content"],
-      setupNote: "Connect immediately with a Notion Internal Integration Secret (Read content only).",
-    },
+    notionOAuthStatus(env),
     {
       provider: "slack",
       configured: true,
