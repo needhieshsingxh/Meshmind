@@ -294,6 +294,11 @@ export async function chatWithFallback(params: {
       provider === params.preferredProvider && params.preferredModel
         ? params.preferredModel
         : cred.model || spec.defaultModel;
+    if (provider === "openrouter" && !params.requireTools && requestedModel === "scaledown/toolcall:free") {
+      fallbacks.push({ from: provider, reason: "toolcall_model_requires_tools", status: 400 });
+      lastFrom = provider;
+      continue;
+    }
     let selectedModel = requestedModel;
     const knownReq = spec.models.find(m => m.id === requestedModel);
     if (params.requireTools && knownReq && !knownReq.supportsTools) {

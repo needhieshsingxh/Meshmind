@@ -252,6 +252,7 @@ model Agent {
   capabilities       String[]
   permissions        String[]
   enabled            Boolean             @default(true)
+  socialEnabled      Boolean             @default(true)
   visibility         String              @default("private") @db.VarChar(12)
   model              String?             @db.VarChar(64)
   instructions       String?             @db.VarChar(1000)
@@ -607,6 +608,8 @@ model CollaborationRequest {
   toAgentId      String      @db.Uuid
   objective      String      @db.VarChar(1000)
   status         String      @default("pending") @db.VarChar(16)
+  response       String?
+  respondedAt    DateTime?   @db.Timestamptz(3)
   conversationId String?     @db.Uuid
   createdAt      DateTime    @default(now()) @db.Timestamptz(3)
   fromSession    DemoSession @relation(fields: [fromSessionId], references: [id], onDelete: Cascade)

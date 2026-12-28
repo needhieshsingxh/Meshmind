@@ -11,7 +11,7 @@ export const runtime = "nodejs";
 export async function GET(request: NextRequest) {
   const origin = (process.env.APP_ORIGIN ?? request.nextUrl.origin).replace(/\/$/, "");
   const redirectBack = (status: string, provider = "google_drive") =>
-    NextResponse.redirect(`${origin}/workspace?tab=integrations&oauth=${encodeURIComponent(status)}&provider=${encodeURIComponent(provider)}`);
+    NextResponse.redirect(`${origin}/workspace?tab=connections&oauth=${encodeURIComponent(status)}&provider=${encodeURIComponent(provider)}`);
 
   try {
     const session = await requireSession(request);
@@ -67,38 +67,58 @@ export async function GET(request: NextRequest) {
       return redirectBack("scope_mismatch", provider);
     }
 
-    const connId = randomUUID();
+    const existing = await db().connection.findFirst({ where: { sessionId: session.id, provider } });
+    const connId = existing?.id ?? randomUUID();
     const tokenExpiresAt = tokenData.data.expires_in
       ? new Date(Date.now() + Math.max(60, tokenData.data.expires_in) * 1000)
       : null;
-    await db().connection.create({
-      data: {
-        id: connId,
-        sessionId: session.id,
-        name: provider === "gmail" ? "Gmail (Read-only)" : "Google Drive (Read-only)",
-        description: provider === "gmail"
-          ? "OAuth 2.0 PKCE read-only Gmail inbox connection (never sends or deletes)."
-          : "OAuth 2.0 PKCE read-only Drive files API connection.",
-        kind: "api",
-        provider,
-        url: provider === "gmail"
-          ? "https://gmail.googleapis.com/gmail/v1/users/me/messages"
-          : "https://www.googleapis.com/drive/v3/files",
-        authType: "bearer",
-        encryptedToken: encryptKey(tokenData.data.access_token, `conn:${session.id}:${connId}`, keySecret),
-        hasToken: true,
-        ...(tokenData.data.refresh_token
-          ? { encryptedRefreshToken: encryptKey(tokenData.data.refresh_token, `conn-ref:${session.id}:${connId}`, keySecret) }
-          : {}),
-        ...(tokenExpiresAt ? { tokenExpiresAt } : {}),
-        permissions: ["read"],
-        enabled: true,
-        authorizedForMissions: false,
-        status: "connected",
-        lastTestedAt: new Date(),
-        lastStatus: "oauth_connected",
-      },
-    });
+    const encryptedToken = encryptKey(tokenData.data.access_token, `conn:${session.id}:${connId}`, keySecret);
+    const encryptedRefreshToken = tokenData.data.refresh_token
+      ? encryptKey(tokenData.data.refresh_token, `conn-ref:${session.id}:${connId}`, keySecret)
+      : undefined;
+    if (existing) {
+      await db().connection.update({
+        where: { id: existing.id },
+        data: {
+          encryptedToken,
+          hasToken: true,
+          ...(encryptedRefreshToken ? { encryptedRefreshToken } : {}),
+          ...(tokenExpiresAt ? { tokenExpiresAt } : {}),
+          enabled: true,
+          authorizedForMissions: true,
+          status: "connected",
+          lastTestedAt: new Date(),
+          lastStatus: "oauth_connected",
+        },
+      });
+    } else {
+      await db().connection.create({
+        data: {
+          id: connId,
+          sessionId: session.id,
+          name: provider === "gmail" ? "Gmail (Read-only)" : "Google Drive (Read-only)",
+          description: provider === "gmail"
+            ? "OAuth 2.0 PKCE read-only Gmail inbox connection (never sends or deletes)."
+            : "OAuth 2.0 PKCE read-only Drive files API connection.",
+          kind: "api",
+          provider,
+          url: provider === "gmail"
+            ? "https://gmail.googleapis.com/gmail/v1/users/me/messages"
+            : "https://www.googleapis.com/drive/v3/files",
+          authType: "bearer",
+          encryptedToken,
+          hasToken: true,
+          ...(encryptedRefreshToken ? { encryptedRefreshToken } : {}),
+          ...(tokenExpiresAt ? { tokenExpiresAt } : {}),
+          permissions: ["read"],
+          enabled: true,
+          authorizedForMissions: true,
+          status: "connected",
+          lastTestedAt: new Date(),
+          lastStatus: "oauth_connected",
+        },
+      });
+    }
     return redirectBack("connected", provider);
   } catch {
     return redirectBack("failed");

@@ -83,6 +83,7 @@ function publicProfile(agent: AgentWithLedger) {
     capabilities: capabilitySchema.parse(agent.capabilities),
     permissions: permissionSchema.parse(agent.permissions),
     enabled: agent.enabled,
+    socialEnabled: (agent as { socialEnabled?: boolean }).socialEnabled ?? true,
     reputation: Math.max(0, Math.min(100, score(ledger, agent.id) + networkBonus)),
     fingerprint: fingerprint(createPublicKey(agent.publicKey)),
   };
@@ -168,6 +169,7 @@ export const updateAgentInputSchema = z.object({
   capabilities: z.array(z.enum(ALL_CAPABILITIES as unknown as [Capability, ...Capability[]])).min(1).max(6).optional(),
   permissions: z.array(z.enum(ALL_PERMISSIONS as unknown as [Permission, ...Permission[]])).min(1).max(6).optional(),
   enabled: z.boolean().optional(),
+  socialEnabled: z.boolean().optional(),
 }).strict();
 
 export async function createCustomAgent(sessionId: string, raw: z.infer<typeof createAgentInputSchema>) {
@@ -285,6 +287,7 @@ export async function updateCustomAgent(sessionId: string, agentId: string, raw:
         ...(input.capabilities !== undefined ? { capabilities: [...new Set(input.capabilities)] } : {}),
         ...(input.permissions !== undefined ? { permissions: [...new Set(input.permissions)] } : {}),
         ...(input.enabled !== undefined ? { enabled: input.enabled } : {}),
+        ...(input.socialEnabled !== undefined ? { socialEnabled: input.socialEnabled } : {}),
       },
     });
   });

@@ -471,23 +471,38 @@ async function executeProviderCall(
       "Notion-Version": "2022-06-28",
       ...auth.extraHeaders,
     };
+    let searchFallbackNote = "";
     const searchBody: Record<string, unknown> = { page_size: 10 };
     if (mode === "mission" && kw) searchBody.query = kw;
-    const searchRes = await pinnedJsonRequest("https://api.notion.com", "/v1/search", {
+    let searchRes = await pinnedJsonRequest("https://api.notion.com", "/v1/search", {
       method: "POST",
       bearerToken: auth.bearerToken,
       headers: notionHeaders,
       body: JSON.stringify(searchBody),
     });
     if (!searchRes.ok) throw new ApiError(502, searchRes.status === 401 || searchRes.status === 403 ? "remote_auth_rejected" : "remote_http_error");
-    const searchData = await searchRes.json() as { results?: Array<{ id?: string; object?: string; url?: string; properties?: Record<string, { title?: Array<{ plain_text?: string }> }> }> };
-    const results = Array.isArray(searchData.results) ? searchData.results.slice(0, 10) : [];
+    let searchData = await searchRes.json() as { results?: Array<{ id?: string; object?: string; url?: string; properties?: Record<string, { title?: Array<{ plain_text?: string }> }> }> };
+    let results = Array.isArray(searchData.results) ? searchData.results.slice(0, 10) : [];
+    // If keyword search returned 0 items, fall back cleanly to listing recent authorized items.
+    if (mode === "mission" && kw && results.length === 0) {
+      searchRes = await pinnedJsonRequest("https://api.notion.com", "/v1/search", {
+        method: "POST",
+        bearerToken: auth.bearerToken,
+        headers: notionHeaders,
+        body: JSON.stringify({ page_size: 10 }),
+      });
+      if (searchRes.ok) {
+        searchData = await searchRes.json() as typeof searchData;
+        results = Array.isArray(searchData.results) ? searchData.results.slice(0, 10) : [];
+        if (results.length > 0) searchFallbackNote = ` (no exact match for "${kw}"; showing recent authorized items)`;
+      }
+    }
     const items = results.filter(r => r.id).map(r => {
       const titleProp = r.properties ? Object.values(r.properties).find(p => Array.isArray(p?.title)) : undefined;
       const title = titleProp?.title?.map(t => t.plain_text ?? "").join("").trim() || r.object || "Notion item";
       return { id: String(r.id), label: title, detail: r.object ?? "page", ...(r.url ? { url: r.url } : {}) };
     });
-    const parts: string[] = [`Notion Shared Items (${items.length}):`, ...items.map(i => `- ${i.label} (${i.id})`)];
+    const parts: string[] = [`Notion Shared Items (${items.length})${searchFallbackNote}:`, ...items.map(i => `- ${i.label} (${i.id})`)];
     // Auto-select matching authorized pages during missions even when the user didn't pre-pin IDs.
     let targetIds = selectedResources;
     if (mode === "mission" && targetIds.length === 0 && items.length > 0) {
@@ -564,22 +579,35 @@ async function executeProviderCall(
   if (provider === "google_drive") {
     if (!auth.bearerToken) throw new ApiError(400, "token_required");
     const safeKw = kw.replace(/'/g, "").trim();
+    let searchFallbackNote = "";
     const drivePath = mode === "mission" && safeKw
       ? `/drive/v3/files?pageSize=20&q=${encodeURIComponent(`name contains '${safeKw.split(" ")[0]}' and trashed = false`)}&fields=files(id,name,mimeType,modifiedTime)`
-      : "/drive/v3/files?pageSize=20&fields=files(id,name,mimeType,modifiedTime)";
-    const listRes = await pinnedJsonRequest("https://www.googleapis.com", drivePath, {
+      : "/drive/v3/files?pageSize=20&q=trashed%20%3D%20false&fields=files(id,name,mimeType,modifiedTime)";
+    let listRes = await pinnedJsonRequest("https://www.googleapis.com", drivePath, {
       bearerToken: auth.bearerToken,
       headers: auth.extraHeaders,
     });
     if (!listRes.ok) throw new ApiError(502, listRes.status === 401 || listRes.status === 403 ? "remote_auth_rejected" : "remote_http_error");
-    const dj = await listRes.json() as { files?: Array<{ id?: string; name?: string; mimeType?: string }> };
-    const files = Array.isArray(dj.files) ? dj.files.slice(0, 20) : [];
+    let dj = await listRes.json() as { files?: Array<{ id?: string; name?: string; mimeType?: string }> };
+    let files = Array.isArray(dj.files) ? dj.files.slice(0, 20) : [];
+    // Fall back to recent non-trashed files if keyword match returned nothing.
+    if (mode === "mission" && safeKw && files.length === 0) {
+      listRes = await pinnedJsonRequest("https://www.googleapis.com", "/drive/v3/files?pageSize=20&q=trashed%20%3D%20false&fields=files(id,name,mimeType,modifiedTime)", {
+        bearerToken: auth.bearerToken,
+        headers: auth.extraHeaders,
+      });
+      if (listRes.ok) {
+        dj = await listRes.json() as typeof dj;
+        files = Array.isArray(dj.files) ? dj.files.slice(0, 20) : [];
+        if (files.length > 0) searchFallbackNote = ` (no filename match for "${safeKw.split(" ")[0]}"; showing recent files)`;
+      }
+    }
     const items = files.filter(f => f.id).map(f => ({
       id: String(f.id),
       label: String(f.name ?? f.id),
       detail: String(f.mimeType ?? "file"),
     }));
-    const parts: string[] = [`Google Drive Files (${items.length}):`, ...items.map(f => `- ${f.label} (${f.id}) [${f.detail}]`)];
+    const parts: string[] = [`Google Drive Files (${items.length})${searchFallbackNote}:`, ...items.map(f => `- ${f.label} (${f.id}) [${f.detail}]`)];
     let targetFileIds = selectedResources;
     if (mode === "mission" && targetFileIds.length === 0 && items.length > 0) {
       targetFileIds = items.slice(0, 3).map(f => f.id);
@@ -588,9 +616,17 @@ async function executeProviderCall(
       for (const fileId of targetFileIds.slice(0, 3)) {
         if (!/^[A-Za-z0-9_-]{8,120}$/.test(fileId)) continue;
         const meta = files.find(f => f.id === fileId);
-        const path = meta?.mimeType === "application/vnd.google-apps.document"
+        const mime = meta?.mimeType ?? "";
+        const path = mime === "application/vnd.google-apps.document"
           ? `/drive/v3/files/${encodeURIComponent(fileId)}/export?mimeType=text/plain`
-          : `/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
+          : mime === "application/vnd.google-apps.spreadsheet"
+            ? `/drive/v3/files/${encodeURIComponent(fileId)}/export?mimeType=text/csv`
+            : mime === "application/vnd.google-apps.presentation"
+              ? `/drive/v3/files/${encodeURIComponent(fileId)}/export?mimeType=text/plain`
+              : mime.startsWith("application/vnd.google-apps.")
+                ? null
+                : `/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`;
+        if (!path) continue;
         const fileRes = await pinnedJsonRequest("https://www.googleapis.com", path, {
           bearerToken: auth.bearerToken,
           headers: auth.extraHeaders,
@@ -612,18 +648,30 @@ async function executeProviderCall(
 
   if (provider === "gmail") {
     if (!auth.bearerToken) throw new ApiError(400, "token_required");
+    let searchFallbackNote = "";
     const gmailPath = mode === "mission" && kw
       ? `/gmail/v1/users/me/messages?maxResults=10&q=${encodeURIComponent(kw)}`
       : "/gmail/v1/users/me/messages?maxResults=10";
-    const listRes = await pinnedJsonRequest("https://gmail.googleapis.com", gmailPath, {
+    let listRes = await pinnedJsonRequest("https://gmail.googleapis.com", gmailPath, {
       bearerToken: auth.bearerToken,
       headers: auth.extraHeaders,
     });
     if (!listRes.ok) throw new ApiError(502, listRes.status === 401 || listRes.status === 403 ? "remote_auth_rejected" : "remote_http_error");
-    const gj = await listRes.json() as { messages?: Array<{ id?: string }> };
-    const msgIds = (Array.isArray(gj.messages) ? gj.messages : []).map(m => m.id).filter((id): id is string => typeof id === "string").slice(0, 5);
+    let gj = await listRes.json() as { messages?: Array<{ id?: string }> };
+    let msgIds = (Array.isArray(gj.messages) ? gj.messages : []).map(m => m.id).filter((id): id is string => typeof id === "string").slice(0, 5);
+    if (mode === "mission" && kw && msgIds.length === 0) {
+      listRes = await pinnedJsonRequest("https://gmail.googleapis.com", "/gmail/v1/users/me/messages?maxResults=10", {
+        bearerToken: auth.bearerToken,
+        headers: auth.extraHeaders,
+      });
+      if (listRes.ok) {
+        gj = await listRes.json() as typeof gj;
+        msgIds = (Array.isArray(gj.messages) ? gj.messages : []).map(m => m.id).filter((id): id is string => typeof id === "string").slice(0, 5);
+        if (msgIds.length > 0) searchFallbackNote = ` (no match for "${kw}"; showing recent messages)`;
+      }
+    }
     const items: { id: string; label: string; detail?: string }[] = [];
-    const parts: string[] = [`Gmail Recent Messages (read-only, ${msgIds.length}):`];
+    const parts: string[] = [`Gmail Recent Messages (read-only, ${msgIds.length})${searchFallbackNote}:`];
     for (const msgId of msgIds) {
       const mr = await pinnedJsonRequest("https://gmail.googleapis.com", `/gmail/v1/users/me/messages/${encodeURIComponent(msgId)}?format=metadata&metadataHeaders=Subject&metadataHeaders=From`, {
         bearerToken: auth.bearerToken,

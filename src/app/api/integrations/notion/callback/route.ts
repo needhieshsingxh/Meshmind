@@ -11,7 +11,7 @@ export const runtime = "nodejs";
 export async function GET(request: NextRequest) {
   const origin = (process.env.APP_ORIGIN ?? request.nextUrl.origin).replace(/\/$/, "");
   const redirectBack = (status: string) =>
-    NextResponse.redirect(`${origin}/workspace?tab=integrations&oauth=${encodeURIComponent(status)}&provider=notion`);
+    NextResponse.redirect(`${origin}/workspace?tab=connections&oauth=${encodeURIComponent(status)}&provider=notion`);
 
   try {
     const session = await requireSession(request);
@@ -70,32 +70,55 @@ export async function GET(request: NextRequest) {
     const label = parsed.data.workspace_name?.trim()
       ? `Notion (${parsed.data.workspace_name.trim().slice(0, 48)})`
       : "Notion (OAuth)";
-    const connId = randomUUID();
-    await db().connection.create({
-      data: {
-        id: connId,
-        sessionId: session.id,
-        name: label,
-        description: "Notion public OAuth connection (enforced read-only by Meshmind policy until approved writes exist).",
-        kind: "api",
-        provider: "notion",
-        url: "https://api.notion.com/v1/search",
-        authType: "bearer",
-        encryptedToken: encryptKey(parsed.data.access_token, `conn:${session.id}:${connId}`, keySecret),
-        hasToken: true,
-        permissions: ["read"],
-        enabled: true,
-        authorizedForMissions: false,
-        status: "connected",
-        lastTestedAt: new Date(),
-        lastStatus: "oauth_connected",
-        metadata: {
-          authMethod: "oauth",
-          workspaceName: parsed.data.workspace_name ?? null,
-          workspaceId: parsed.data.workspace_id ?? null,
+    const existing = await db().connection.findFirst({ where: { sessionId: session.id, provider: "notion" } });
+    const connId = existing?.id ?? randomUUID();
+    const encryptedToken = encryptKey(parsed.data.access_token, `conn:${session.id}:${connId}`, keySecret);
+    if (existing) {
+      await db().connection.update({
+        where: { id: existing.id },
+        data: {
+          name: label,
+          encryptedToken,
+          hasToken: true,
+          enabled: true,
+          authorizedForMissions: true,
+          status: "connected",
+          lastTestedAt: new Date(),
+          lastStatus: "oauth_connected",
+          metadata: {
+            authMethod: "oauth",
+            workspaceName: parsed.data.workspace_name ?? null,
+            workspaceId: parsed.data.workspace_id ?? null,
+          },
         },
-      },
-    });
+      });
+    } else {
+      await db().connection.create({
+        data: {
+          id: connId,
+          sessionId: session.id,
+          name: label,
+          description: "Notion public OAuth connection (enforced read-only by Meshmind policy until approved writes exist).",
+          kind: "api",
+          provider: "notion",
+          url: "https://api.notion.com/v1/search",
+          authType: "bearer",
+          encryptedToken,
+          hasToken: true,
+          permissions: ["read"],
+          enabled: true,
+          authorizedForMissions: true,
+          status: "connected",
+          lastTestedAt: new Date(),
+          lastStatus: "oauth_connected",
+          metadata: {
+            authMethod: "oauth",
+            workspaceName: parsed.data.workspace_name ?? null,
+            workspaceId: parsed.data.workspace_id ?? null,
+          },
+        },
+      });
+    }
     return redirectBack("connected");
   } catch {
     return redirectBack("failed");

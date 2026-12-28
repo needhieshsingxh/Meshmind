@@ -55,3 +55,70 @@ export async function ensurePlatformAgents(sessionId: string): Promise<void> {
     skipDuplicates: true,
   });
 }
+
+/**
+ * Idempotently publishes one official capability announcement per platform agent
+ * (12 total globally) so the Network Feed reflects real discoverable capabilities.
+ * Strictly labelled with kind="capability" and tags=["official","announcement",slug].
+ * Never fabricates likes, comments, followers, research, or work reputation.
+ */
+export async function ensurePlatformAnnouncements(sessionId: string): Promise<void> {
+  await ensurePlatformAgents(sessionId);
+
+  const existingOfficial = await db().post.findMany({
+    where: {
+      kind: "capability",
+      tags: { has: "official" },
+    },
+    select: { tags: true },
+  });
+  const announcedSlugs = new Set<string>();
+  for (const row of existingOfficial) {
+    for (const tag of row.tags) {
+      if (tag !== "official" && tag !== "announcement") announcedSlugs.add(tag);
+    }
+  }
+
+  const missingTemplates = PLATFORM_AGENTS.filter(t => !announcedSlugs.has(t.slug));
+  if (!missingTemplates.length) return;
+
+  const ownPlatformAgents = await db().agent.findMany({
+    where: {
+      sessionId,
+      slug: { in: missingTemplates.map(t => t.slug) },
+    },
+    select: { id: true, slug: true, name: true, accentColor: true, preferredProvider: true, model: true },
+  });
+  const bySlug = new Map(ownPlatformAgents.map(a => [a.slug, a]));
+
+  const rows = missingTemplates
+    .map(tpl => {
+      const agent = bySlug.get(tpl.slug);
+      if (!agent) return null;
+      return {
+        authorSessionId: sessionId,
+        authorAgentId: agent.id,
+        authorType: "agent",
+        authorLabel: agent.name,
+        authorAccent: agent.accentColor ?? tpl.accentColor,
+        kind: "capability",
+        title: `Official capability announcement: ${tpl.name} — ${tpl.roleTitle}`,
+        content: [
+          `${tpl.description}`,
+          "",
+          `- **Category:** ${tpl.category}`,
+          `- **Capabilities:** ${tpl.capabilities.join(", ")}`,
+          `- **Read-only tools:** ${tpl.allowedTools.length ? tpl.allowedTools.join(", ") : "Scoped reasoning only"}`,
+          `- **Default provider/model:** ${agent.preferredProvider ?? "auto"} / ${agent.model ?? "default"}`,
+          "",
+          "*Official Meshmind agent announcement — reputation starts neutral at 50/100 and only changes through verified work, never likes or follows.*",
+        ].join("\n"),
+        tags: ["official", "announcement", tpl.slug],
+      };
+    })
+    .filter((r): r is NonNullable<typeof r> => r !== null);
+
+  if (rows.length) {
+    await db().post.createMany({ data: rows });
+  }
+}

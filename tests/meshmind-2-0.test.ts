@@ -3,7 +3,9 @@ vi.mock("server-only", () => ({}));
 import { PLATFORM_AGENTS } from "@/domain/platform-agents";
 import { AI_PROVIDERS, AI_PROVIDER_ORDER, isAllowedInFreeOnlyMode, resolveProviderBaseUrl } from "@/domain/ai-providers";
 import { chatWithFallback } from "@/server/ai-router";
+import { resolveEffectiveToolContext } from "@/server/chat-engine";
 import { searchTavily } from "@/server/tavily";
+import { readFileSync } from "node:fs";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -38,7 +40,9 @@ describe("Meshmind 2.0 platform & multi-provider resilience", () => {
 
   it("enforces Free-Only Mode by blocking non-:free OpenRouter models", () => {
     expect(isAllowedInFreeOnlyMode("openrouter", "openai/gpt-4o")).toBe(false);
-    expect(isAllowedInFreeOnlyMode("openrouter", "liquid/lfm-3-1.7b:free")).toBe(true);
+    expect(isAllowedInFreeOnlyMode("openrouter", "nvidia/nemotron-3.5-super-vl:free")).toBe(true);
+    expect(isAllowedInFreeOnlyMode("openrouter", "recursive/flint-v1.1:free")).toBe(true);
+    expect(AI_PROVIDERS.openrouter.defaultModel).toBe("nvidia/nemotron-3.5-super-vl:free");
     expect(isAllowedInFreeOnlyMode("groq", "openai/gpt-oss-20b")).toBe(true);
     expect(isAllowedInFreeOnlyMode("cerebras", "gpt-oss-120b")).toBe(true);
     expect(isAllowedInFreeOnlyMode("gemini", "gemini-3.5-flash-lite")).toBe(true);
@@ -124,5 +128,68 @@ describe("Meshmind 2.0 platform & multi-provider resilience", () => {
       expect(res.error).toBe("tavily_auth_failed");
       expect(res.message).toContain("app.tavily.com");
     }
+  });
+
+  it("recovers connector intent and original objective on follow-up 'retry' turns", () => {
+    const retryCtx = resolveEffectiveToolContext("retry", [
+      "check my google drive and summarize the Q3 roadmap",
+      "hello",
+    ]);
+    expect(retryCtx.recoveredFromHistory).toBe(true);
+    expect(retryCtx.requestedProviders).toContain("google_drive");
+    expect(retryCtx.effectiveQuery).toBe("check my google drive and summarize the Q3 roadmap");
+
+    const followUp = resolveEffectiveToolContext("summarize those files", [
+      "find my notes in Notion",
+    ]);
+    expect(followUp.recoveredFromHistory).toBe(true);
+    expect(followUp.requestedProviders).toContain("notion");
+
+    const fresh = resolveEffectiveToolContext("read my GitHub README", [
+      "check my google drive",
+    ]);
+    expect(fresh.recoveredFromHistory).toBe(false);
+    expect(fresh.requestedProviders).toEqual(["github"]);
+  });
+
+  it("skips OpenRouter toolcall-only model when tools are not requested", async () => {
+    vi.stubEnv("GROQ_API_KEY", "");
+    vi.stubEnv("CEREBRAS_API_KEY", "");
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("NVIDIA_API_KEY", "");
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "");
+    vi.stubEnv("OPENROUTER_API_KEY", "sk-or-test-123456");
+
+    const fetchMock = vi.spyOn(globalThis, "fetch");
+    const res = await chatWithFallback({
+      sessionId: null,
+      preferredProvider: "openrouter",
+      preferredModel: "scaledown/toolcall:free",
+      requireTools: false,
+      freeOnlyMode: true,
+      messages: [{ role: "user", content: "Say hi" }],
+    });
+    expect(res.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(res.fallbacks[0]?.reason).toBe("toolcall_model_requires_tools");
+  });
+
+  it("keeps ConnectionsManager callback stable and renders connected apps before catalog", () => {
+    const ws = readFileSync("src/components/workspace.tsx", "utf8");
+    expect(ws).not.toContain("onChanged={items => setConnections(items)}");
+    expect(ws).toContain("onChanged={handleConnectionsChanged}");
+    expect(ws).not.toContain("r.ok ? r.json() : { connections: [] }");
+
+    const cm = readFileSync("src/components/connections-manager.tsx", "utf8");
+    expect(cm).toContain("onChangedRef.current");
+    const connPos = cm.indexOf("Your connected applications");
+    const catPos = cm.indexOf("Available connectors");
+    expect(connPos).toBeGreaterThan(-1);
+    expect(catPos).toBeGreaterThan(connPos);
+
+    const postsRoute = readFileSync("src/app/api/social/posts/route.ts", "utf8");
+    expect(postsRoute).toContain("ensurePlatformAnnouncements");
+    expect(postsRoute).toContain('t.toLowerCase() !== "official"');
   });
 });

@@ -25,7 +25,16 @@ import { ProfileAvatarBadge, ProfileCompletionBanner, type UserProfileDto } from
 import type { listAgents } from "@/server/runs";
 
 type Agent = Awaited<ReturnType<typeof listAgents>>[number];
-type ConnectionItem = { id: string; name: string; kind: "api" | "mcp"; provider?: string; enabled: boolean; authorizedForMissions: boolean };
+type ConnectionItem = {
+  id: string;
+  name: string;
+  kind?: "api" | "mcp";
+  provider?: string;
+  enabled: boolean;
+  authorizedForMissions: boolean;
+  status?: string;
+  lastStatus?: string | null;
+};
 
 const messages: Record<string, string> = {
   account_not_enabled: "Managed account access is not configured by the owner.",
@@ -97,9 +106,15 @@ export function Workspace() {
 
   const [agents, setAgents] = useState<Agent[]>([]);
   const [connections, setConnections] = useState<ConnectionItem[]>([]);
+  const [connectionsError, setConnectionsError] = useState("");
   const [preselectedAgentIds, setPreselectedAgentIds] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const handleConnectionsChanged = useCallback((items: ConnectionItem[]) => {
+    setConnections(items);
+    setConnectionsError("");
+  }, []);
 
   const selectTab = useCallback((next: PrimaryTab, sub?: SettingsSubTab) => {
     setTab(next);
@@ -129,11 +144,19 @@ export function Workspace() {
   const hydrate = useCallback(async (signal?: AbortSignal) => {
     const [agentRes, connRes, provRes] = await Promise.all([
       request<{ agents: Agent[] }>("/api/agents", { signal }),
-      fetch("/api/connections", { cache: "no-store", signal }).then(r => (r.ok ? r.json() : { connections: [] })).catch(() => ({ connections: [] })),
+      request<{ connections: ConnectionItem[] }>("/api/connections", { signal })
+        .then(data => ({ ok: true as const, connections: data.connections ?? [] }))
+        .catch(err => ({ ok: false as const, error: err instanceof Error ? err.message : "Could not load connections." })),
       fetch("/api/providers", { cache: "no-store", signal }).then(r => (r.ok ? r.json() : { stopAllAgents: false })).catch(() => ({ stopAllAgents: false })),
     ]);
     setAgents(agentRes.agents ?? []);
-    setConnections(connRes.connections ?? []);
+    if (connRes.ok) {
+      setConnections(connRes.connections);
+      setConnectionsError("");
+    } else {
+      // Never silently overwrite existing connection state with an empty array on failure.
+      setConnectionsError(connRes.error);
+    }
     setStopAllAgents(Boolean(provRes.stopAllAgents));
     setSession("active");
   }, []);
@@ -389,6 +412,8 @@ export function Workspace() {
               {tab === "chat" && (
                 <ChatWorkspace
                   connections={connections}
+                  connectionsError={connectionsError}
+                  onConnectionsChanged={handleConnectionsChanged}
                   preselectedAgentIds={preselectedAgentIds}
                   onClearPreselect={() => setPreselectedAgentIds([])}
                   voiceEnabled={voiceEnabled}
@@ -398,7 +423,13 @@ export function Workspace() {
               )}
 
               {tab === "feed" && (
-                <NetworkFeedPanel ownAgents={agents.map(a => ({ id: a.id, name: a.name, enabled: a.enabled }))} />
+                <NetworkFeedPanel
+                  ownAgents={agents.map(a => ({ id: a.id, name: a.name, slug: a.slug, enabled: a.enabled, socialEnabled: a.socialEnabled ?? true }))}
+                  onAssignAgent={id => {
+                    setPreselectedAgentIds([id]);
+                    selectTab("chat");
+                  }}
+                />
               )}
 
               {tab === "explore" && (
@@ -422,7 +453,7 @@ export function Workspace() {
               )}
 
               {tab === "connections" && (
-                <ConnectionsManager onChanged={items => setConnections(items)} />
+                <ConnectionsManager onChanged={handleConnectionsChanged} />
               )}
 
               {tab === "settings" && (

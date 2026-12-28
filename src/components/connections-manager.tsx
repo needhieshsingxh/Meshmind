@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
   Cable,
   CheckCircle2,
@@ -95,6 +95,8 @@ const OAUTH_MESSAGES: Record<string, { ok: boolean; text: string }> = {
 
 export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Connection[]) => void }) {
   const { t } = usePreferences();
+  const onChangedRef = useRef(onChanged);
+  useEffect(() => { onChangedRef.current = onChanged; }, [onChanged]);
   const [connections, setConnections] = useState<Connection[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [oauth, setOauth] = useState<OAuthInfo[]>([]);
@@ -131,32 +133,39 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
         fetch("/api/connections", { cache: "no-store" }),
         fetch("/api/api-keys", { cache: "no-store" }),
       ]);
-      if (!cRes.ok) throw new Error("Could not load connections.");
+      if (!cRes.ok) {
+        const body = await cRes.json().catch(() => ({}));
+        throw new Error(String(body.error ?? `Could not load connections (HTTP ${cRes.status}).`).replaceAll("_", " "));
+      }
       const data = await cRes.json();
       setConnections(data.connections ?? []);
       setActivity(data.activity ?? []);
       setOauth(data.oauth ?? []);
-      onChanged?.(data.connections ?? []);
+      onChangedRef.current?.(data.connections ?? []);
       if (kRes.ok) {
         const kd = await kRes.json();
         setApiKeys(kd.apiKeys ?? []);
       }
+      setError("");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load connections.");
     } finally {
       setLoading(false);
     }
-  }, [onChanged]);
+  }, []);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const oauthResult = params.get("oauth");
-    if (oauthResult) {
-      const mapped = OAUTH_MESSAGES[oauthResult] ?? { ok: false, text: `OAuth returned status: ${oauthResult}` };
+    const oauthErr = params.get("oauth_error");
+    if (oauthResult || oauthErr) {
+      const key = oauthResult || oauthErr || "failed";
+      const mapped = OAUTH_MESSAGES[key] ?? { ok: key === "connected", text: `OAuth returned status: ${key.replaceAll("_", " ")}` };
       const rawProvider = params.get("provider");
       const providerLabel = rawProvider === "gmail" ? "Gmail" : rawProvider === "google_drive" ? "Google Drive" : rawProvider === "notion" ? "Notion" : rawProvider === "github" ? "GitHub" : "OAuth";
       const frame = requestAnimationFrame(() => setOauthBanner({ ok: mapped.ok, text: `${providerLabel}: ${mapped.text}` }));
       params.delete("oauth");
+      params.delete("oauth_error");
       params.delete("provider");
       const cleanSearch = params.toString();
       window.history.replaceState(null, "", window.location.pathname + (cleanSearch ? `?${cleanSearch}` : ""));
@@ -171,13 +180,16 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
       fetch("/api/api-keys", { cache: "no-store", signal: controller.signal }),
     ])
       .then(async ([cRes, kRes]) => {
-        if (!cRes.ok) throw new Error("Could not load connections.");
+        if (!cRes.ok) {
+          const body = await cRes.json().catch(() => ({}));
+          throw new Error(String(body.error ?? `Could not load connections (HTTP ${cRes.status}).`).replaceAll("_", " "));
+        }
         const data = await cRes.json();
         if (controller.signal.aborted) return;
         setConnections(data.connections ?? []);
         setActivity(data.activity ?? []);
         setOauth(data.oauth ?? []);
-        onChanged?.(data.connections ?? []);
+        onChangedRef.current?.(data.connections ?? []);
         if (kRes.ok) {
           const kd = await kRes.json();
           if (!controller.signal.aborted) setApiKeys(kd.apiKeys ?? []);
@@ -190,7 +202,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
         if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
-  }, [onChanged]);
+  }, []);
 
   useEffect(() => {
     if (!modalEntry) return;
@@ -428,109 +440,39 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
       {error && !modalEntry && <p className="workspace-error" role="alert">{error}</p>}
       {notice && <p className="form-feedback" role="status">{notice}</p>}
 
-      {/* Connector Catalog Grid */}
-      <h3 style={{ fontSize: 16, marginTop: 10 }}>Available connectors</h3>
-      <div className="connector-catalog-grid">
-        {CONNECTOR_CATALOG.map(entry => {
-          const matches = connections.filter(c => c.provider === entry.id);
-          const connected = matches.some(c => c.status === "connected" && c.enabled);
-          const oauthInfo = oauthByProvider.get(entry.id);
-          const isOauthConfigured = entry.authMode === "oauth_pkce" && !!oauthInfo?.configured;
-          const isOauthMissing = entry.authMode === "oauth_pkce" && !isOauthConfigured;
-          const isNotionOauthReady = entry.id === "notion" && !!oauthInfo?.oauthConfigured;
-          const isGithubOauthReady = entry.id === "github" && !!oauthInfo?.oauthConfigured;
-          const pillClass = connected ? "connected" : isOauthMissing ? "setup_required" : (isOauthConfigured || isNotionOauthReady) ? "ready" : matches.length ? "disconnected" : "disconnected";
-          const pillLabel = connected ? "Connected" : isOauthMissing ? "Setup required" : (isOauthConfigured || isNotionOauthReady) ? "Ready" : matches.length ? `${matches.length} saved` : "Available";
-
-          return (
-            <article key={entry.id} className="connector-card">
-              <div className="connector-card-head">
-                <div className="connector-card-title">
-                  <span className="connector-icon-box"><ConnectorBrandIcon provider={entry.id} size={18} /></span>
-                  <div>
-                    <strong>{entry.name}</strong>
-                    <small className="muted" style={{ display: "block", fontSize: 11 }}>{entry.category}{entry.priority === 1 ? " · Core" : ""}</small>
-                  </div>
-                </div>
-                <span className={`status-pill status-${pillClass}`}>{pillLabel}</span>
-              </div>
-              <p>{entry.tagline}</p>
-              <div className="connector-card-actions">
-                {isOauthConfigured && !connected ? (
-                  <>
-                    <a className="primary-button" style={{ padding: "7px 12px", fontSize: 12 }} href={`/api/integrations/google?provider=${entry.id}`}>
-                      Connect
-                    </a>
-                    <button type="button" className="secondary-button" style={{ padding: "7px 10px", fontSize: 12 }} onClick={() => openConnectModal(entry)}>
-                      Details
-                    </button>
-                  </>
-                ) : isNotionOauthReady && !connected ? (
-                  <>
-                    <a className="primary-button" style={{ padding: "7px 12px", fontSize: 12 }} href="/api/integrations/notion">
-                      Connect Notion
-                    </a>
-                    <button type="button" className="secondary-button" style={{ padding: "7px 10px", fontSize: 12 }} onClick={() => openConnectModal(entry)}>
-                      Manual token
-                    </button>
-                  </>
-                ) : isGithubOauthReady && !connected ? (
-                  <>
-                    <a className="primary-button" style={{ padding: "7px 12px", fontSize: 12 }} href="/api/integrations/github">
-                      Connect GitHub
-                    </a>
-                    <button type="button" className="secondary-button" style={{ padding: "7px 10px", fontSize: 12 }} onClick={() => openConnectModal(entry)}>
-                      Manual PAT
-                    </button>
-                  </>
-                ) : (
-                  <button
-                    type="button"
-                    className={connected ? "secondary-button" : "primary-button"}
-                    style={{ padding: "7px 12px", fontSize: 12 }}
-                    onClick={() => openConnectModal(entry)}
-                  >
-                    <Plus size={13} /> {entry.authMode === "oauth_pkce" ? (connected ? "Reconnect" : "Configure") : matches.length ? "Add another" : "Connect"}
-                  </button>
-                )}
-              </div>
-            </article>
-          );
-        })}
-      </div>
-
-      {/* Active / Saved Connections */}
-      <h3 style={{ fontSize: 17, marginTop: 26 }}>Your connections ({connections.length})</h3>
+      {/* Active / Saved Connections — displayed ABOVE catalog */}
+      <h3 style={{ fontSize: 17, marginTop: 12 }}>Your connected applications ({connections.length})</h3>
       {loading ? (
         <p className="muted">Loading connections…</p>
       ) : !connections.length ? (
-        <div className="empty-panel">
-          <Cable size={22} />
-          <p>No connections configured yet. Choose a connector from the catalog above.</p>
+        <div className="empty-panel" style={{ marginTop: 8 }}>
+          <Cable size={20} />
+          <p>No connections configured yet. Choose a connector from the catalog below.</p>
         </div>
       ) : (
         <div className="connection-list" style={{ marginTop: 10 }}>
           {connections.map(conn => {
             const entry = CONNECTOR_CATALOG.find(c => c.id === conn.provider) ?? CONNECTOR_CATALOG[2];
+            const needsAuth = conn.enabled && conn.status === "connected" && !conn.authorizedForMissions;
             return (
-              <article key={conn.id} className="panel-card connection-item">
+              <article key={conn.id} className="panel-card connection-item" style={needsAuth ? { borderColor: "var(--signal)" } : undefined}>
                 <div className="connection-item-head">
                   <div style={{ display: "flex", gap: 10, alignItems: "flex-start", minWidth: 0 }}>
                     <span className="connector-icon-box"><ConnectorBrandIcon provider={conn.provider} size={18} /></span>
                     <div style={{ minWidth: 0 }}>
                       <strong style={{ fontSize: 15 }}>{conn.name}</strong>
-                      <small className="muted">{entry.name} · {conn.kind.toUpperCase()} · {conn.authType} · {conn.url}</small>
+                      <small className="muted" style={{ display: "block" }}>{entry.name} · {conn.kind.toUpperCase()} · {conn.authType} · {conn.url}</small>
                     </div>
                   </div>
-                  <span className={`status-pill status-${conn.status}`}>
-                    {conn.status === "connected" ? "Connected" : conn.status === "error" ? "Error" : "Disconnected"}
+                  <span className={`status-pill status-${needsAuth ? "ready" : conn.status}`}>
+                    {needsAuth ? "Needs mission auth" : conn.status === "connected" ? "Connected" : conn.status === "error" ? "Error" : "Disconnected"}
                   </span>
                 </div>
                 <div className="connection-meta">
                   <span>{conn.hasToken ? <><KeyRound size={12} /> Token encrypted</> : "No token"}</span>
                   {conn.hasHeaders && <span>Headers encrypted</span>}
                   {conn.queryParams && <span>{Object.keys(conn.queryParams).length} query param(s)</span>}
-                  <span>{conn.authorizedForMissions ? "Mission access: Authorized" : "Mission access: Off"}</span>
+                  <span>{conn.authorizedForMissions ? "Mission access: Authorized" : "Mission access: Off (agents cannot read yet)"}</span>
                   <span>Last test: {conn.lastStatus ?? "Not tested"}</span>
                 </div>
 
@@ -603,20 +545,33 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
                 )}
 
                 <div className="button-row" style={{ marginTop: 8 }}>
+                  {needsAuth && (
+                    <button
+                      type="button"
+                      className="primary-button"
+                      style={{ padding: "6px 12px", fontSize: 12 }}
+                      disabled={busy}
+                      onClick={() => void patchConn(conn.id, { authorizedForMissions: true }, `${conn.name} is now authorized for Chat & missions.`)}
+                    >
+                      Authorize for chat & missions
+                    </button>
+                  )}
                   <button type="button" className="compact-button" disabled={busy || !conn.enabled} onClick={() => void testConn(conn)}>
                     <Play size={13} /> Test
                   </button>
                   <button type="button" className="compact-button" disabled={busy} onClick={() => openConnectModal(entry, conn)}>
                     <RefreshCw size={13} /> {conn.enabled ? "Edit / Reconnect" : "Reconnect"}
                   </button>
-                  <button
-                    type="button"
-                    className="compact-button"
-                    disabled={busy}
-                    onClick={() => void patchConn(conn.id, { authorizedForMissions: !conn.authorizedForMissions }, conn.authorizedForMissions ? "Mission access revoked." : "Authorized for missions.")}
-                  >
-                    {conn.authorizedForMissions ? "Revoke mission access" : "Authorize for missions"}
-                  </button>
+                  {!needsAuth && (
+                    <button
+                      type="button"
+                      className="compact-button"
+                      disabled={busy}
+                      onClick={() => void patchConn(conn.id, { authorizedForMissions: !conn.authorizedForMissions }, conn.authorizedForMissions ? "Mission access revoked." : "Authorized for missions.")}
+                    >
+                      {conn.authorizedForMissions ? "Revoke mission access" : "Authorize for missions"}
+                    </button>
+                  )}
                   {conn.enabled && (
                     <button
                       type="button"
@@ -636,6 +591,77 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
           })}
         </div>
       )}
+
+      {/* Connector Catalog Grid */}
+      <h3 style={{ fontSize: 16, marginTop: 24 }}>Available connectors</h3>
+      <div className="connector-catalog-grid">
+        {CONNECTOR_CATALOG.map(entry => {
+          const matches = connections.filter(c => c.provider === entry.id);
+          const connected = matches.some(c => c.status === "connected" && c.enabled);
+          const oauthInfo = oauthByProvider.get(entry.id);
+          const isOauthConfigured = entry.authMode === "oauth_pkce" && !!oauthInfo?.configured;
+          const isOauthMissing = entry.authMode === "oauth_pkce" && !isOauthConfigured;
+          const isNotionOauthReady = entry.id === "notion" && !!oauthInfo?.oauthConfigured;
+          const isGithubOauthReady = entry.id === "github" && !!oauthInfo?.oauthConfigured;
+          const pillClass = connected ? "connected" : isOauthMissing ? "setup_required" : (isOauthConfigured || isNotionOauthReady || isGithubOauthReady) ? "ready" : matches.length ? "disconnected" : "disconnected";
+          const pillLabel = connected ? "Connected" : isOauthMissing ? "Setup required" : (isOauthConfigured || isNotionOauthReady || isGithubOauthReady) ? "Ready" : matches.length ? `${matches.length} saved` : "Available";
+
+          return (
+            <article key={entry.id} className="connector-card">
+              <div className="connector-card-head">
+                <div className="connector-card-title">
+                  <span className="connector-icon-box"><ConnectorBrandIcon provider={entry.id} size={18} /></span>
+                  <div>
+                    <strong>{entry.name}</strong>
+                    <small className="muted" style={{ display: "block", fontSize: 11 }}>{entry.category}{entry.priority === 1 ? " · Core" : ""}</small>
+                  </div>
+                </div>
+                <span className={`status-pill status-${pillClass}`}>{pillLabel}</span>
+              </div>
+              <p>{entry.tagline}</p>
+              <div className="connector-card-actions">
+                {isOauthConfigured && !connected ? (
+                  <>
+                    <a className="primary-button" style={{ padding: "7px 12px", fontSize: 12 }} href={`/api/integrations/google?provider=${entry.id}`}>
+                      Connect
+                    </a>
+                    <button type="button" className="secondary-button" style={{ padding: "7px 10px", fontSize: 12 }} onClick={() => openConnectModal(entry)}>
+                      Details
+                    </button>
+                  </>
+                ) : isNotionOauthReady && !connected ? (
+                  <>
+                    <a className="primary-button" style={{ padding: "7px 12px", fontSize: 12 }} href="/api/integrations/notion">
+                      Connect Notion
+                    </a>
+                    <button type="button" className="secondary-button" style={{ padding: "7px 10px", fontSize: 12 }} onClick={() => openConnectModal(entry)}>
+                      Manual token
+                    </button>
+                  </>
+                ) : isGithubOauthReady && !connected ? (
+                  <>
+                    <a className="primary-button" style={{ padding: "7px 12px", fontSize: 12 }} href="/api/integrations/github">
+                      Connect GitHub
+                    </a>
+                    <button type="button" className="secondary-button" style={{ padding: "7px 10px", fontSize: 12 }} onClick={() => openConnectModal(entry)}>
+                      Manual PAT
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={connected ? "secondary-button" : "primary-button"}
+                    style={{ padding: "7px 12px", fontSize: 12 }}
+                    onClick={() => openConnectModal(entry)}
+                  >
+                    <Plus size={13} /> {entry.authMode === "oauth_pkce" ? (connected ? "Reconnect" : "Configure") : matches.length ? "Add another" : "Connect"}
+                  </button>
+                )}
+              </div>
+            </article>
+          );
+        })}
+      </div>
 
       {/* Inbound Meshmind API Keys */}
       <div className="panel-card" style={{ marginTop: 24 }}>

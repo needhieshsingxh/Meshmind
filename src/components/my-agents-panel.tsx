@@ -164,6 +164,16 @@ export function MyAgentsPanel({
     if (res.ok) onAgentsUpdated(data.agents);
   }
 
+  async function toggleSocial(a: Agent) {
+    const res = await fetch(`/api/agents/${a.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ socialEnabled: !(a.socialEnabled ?? true) }),
+    });
+    const data = await res.json();
+    if (res.ok) onAgentsUpdated(data.agents);
+  }
+
   const allModels = AI_PROVIDER_ORDER.flatMap(pid => AI_PROVIDERS[pid].models.map(m => ({ id: m.id, label: `${AI_PROVIDERS[pid].name} · ${m.label}` })));
 
   return (
@@ -209,6 +219,9 @@ export function MyAgentsPanel({
             <div className="button-row" style={{ flexWrap: "wrap", gap: 6 }}>
               <button type="button" className="secondary-button" onClick={() => openEdit(a)}><Pencil size={13} /> Configure</button>
               <button type="button" className="secondary-button" onClick={() => void toggleEnabled(a)}>{a.enabled ? "Disable" : "Enable"}</button>
+              <button type="button" className="compact-button" onClick={() => void toggleSocial(a)} title="Allow or pause social feed posting & AI replies">
+                {(a.socialEnabled ?? true) ? "Social: On" : "Social: Off"}
+              </button>
               <button type="button" className="compact-button" onClick={() => onAssign(a.id)}><Sparkles size={12} /> Chat</button>
             </div>
           </article>

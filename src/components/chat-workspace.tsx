@@ -12,9 +12,11 @@ import {
   Download,
   ExternalLink,
   FileUp,
+  Globe,
   Loader2,
   MessageSquarePlus,
   Pencil,
+  RefreshCw,
   Send,
   ShieldCheck,
   Sparkles,
@@ -25,7 +27,7 @@ import {
 import { SafeMarkdown } from "./safe-markdown";
 import { AgentAvatar } from "./agent-avatar";
 import { VoiceWidget } from "./voice-widget";
-import type { ActivityStep, ChatArtifact, ChatCitation, InlineApproval } from "@/server/chat-engine";
+import type { ActivityStep, ChatArtifact, ChatCitation, InlineApproval, PendingAuthConnection } from "@/server/chat-engine";
 
 type ConvSummary = {
   id: string;
@@ -48,13 +50,24 @@ type MessageDto = {
   artifacts?: ChatArtifact[] | null;
   activity?: ActivityStep[] | null;
   approval?: InlineApproval | null;
+  attachments?: { pendingAuthConnections?: PendingAuthConnection[]; summary?: string } | null;
   createdAt: string;
 };
 
-type ConnectionSummary = { id: string; name: string; provider?: string; enabled: boolean; authorizedForMissions: boolean };
+type ConnectionSummary = {
+  id: string;
+  name: string;
+  kind?: "api" | "mcp";
+  provider?: string;
+  enabled: boolean;
+  authorizedForMissions: boolean;
+  status?: string;
+};
 
 export function ChatWorkspace({
   connections,
+  connectionsError = "",
+  onConnectionsChanged,
   preselectedAgentIds = [],
   onClearPreselect,
   voiceEnabled,
@@ -62,6 +75,8 @@ export function ChatWorkspace({
   onOpenConnections,
 }: {
   connections: ConnectionSummary[];
+  connectionsError?: string;
+  onConnectionsChanged?: (next: ConnectionSummary[]) => void;
   preselectedAgentIds?: string[];
   onClearPreselect?: () => void;
   voiceEnabled: boolean;
@@ -77,12 +92,16 @@ export function ChatWorkspace({
   const [attachmentText, setAttachmentText] = useState("");
   const [attachmentName, setAttachmentName] = useState("");
   const [sending, setSending] = useState(false);
+  const [progressStage, setProgressStage] = useState("");
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [editingTitleId, setEditingTitleId] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
   const [expandedActivity, setExpandedActivity] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [authBusyId, setAuthBusyId] = useState<string | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+  const tempSeqRef = useRef(0);
 
   const loadConvs = useCallback(async () => {
     const res = await fetch("/api/conversations", { cache: "no-store" });
@@ -93,15 +112,26 @@ export function ChatWorkspace({
     return list;
   }, []);
 
+  const refreshConnections = useCallback(async () => {
+    const res = await fetch("/api/connections", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    onConnectionsChanged?.(data.connections ?? []);
+  }, [onConnectionsChanged]);
+
   const openConv = useCallback(async (id: string) => {
     setActiveId(id);
     setError("");
+    setNotice("");
     const res = await fetch(`/api/conversations/${id}`, { cache: "no-store" });
     if (!res.ok) return;
     const data = await res.json();
     setMessages(data.conversation?.messages ?? []);
     if (data.conversation?.mode === "team" || data.conversation?.mode === "auto") {
       setMode(data.conversation.mode);
+    }
+    if (Array.isArray(data.conversation?.selectedConnectionIds)) {
+      setSelectedConns(data.conversation.selectedConnectionIds);
     }
   }, []);
 
@@ -124,6 +154,9 @@ export function ChatWorkspace({
               if (d.conversation?.mode === "team" || d.conversation?.mode === "auto") {
                 setMode(d.conversation.mode);
               }
+              if (Array.isArray(d.conversation?.selectedConnectionIds)) {
+                setSelectedConns(d.conversation.selectedConnectionIds);
+              }
             });
         }
       })
@@ -132,15 +165,18 @@ export function ChatWorkspace({
   }, []);
 
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    if (messages.length > 0) {
+      endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+    }
   }, [messages.length, sending]);
 
   async function createNewChat() {
     setError("");
+    setNotice("");
     const res = await fetch("/api/conversations", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode, selectedAgentIds: preselectedAgentIds }),
+      body: JSON.stringify({ mode, selectedAgentIds: preselectedAgentIds, selectedConnectionIds: selectedConns }),
     });
     const data = await res.json();
     if (!res.ok) {
@@ -195,25 +231,58 @@ export function ChatWorkspace({
     setAttachmentText(doc.text ? doc.text.slice(0, 8000) : JSON.stringify(doc.rows?.slice(0, 30) ?? []));
   }
 
-  async function sendMessage(e?: FormEvent) {
-    e?.preventDefault();
-    const content = input.trim();
+  async function authorizeConnection(connId: string, andRetry = false) {
+    setAuthBusyId(connId);
+    setError("");
+    setNotice("");
+    try {
+      const res = await fetch(`/api/connections/${connId}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ authorizedForMissions: true, enabled: true }),
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        throw new Error(String(d.error ?? "Authorization failed").replaceAll("_", " "));
+      }
+      await refreshConnections();
+      setSelectedConns(prev => (prev.includes(connId) ? prev : [...prev, connId]));
+      setNotice("Connection authorized for Chat & missions.");
+      if (andRetry) {
+        await sendDirect("retry", [...new Set([...selectedConns, connId])]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not authorize connection.");
+    } finally {
+      setAuthBusyId(null);
+    }
+  }
+
+  async function sendDirect(rawContent: string, overrideConnIds?: string[]) {
+    const content = rawContent.trim();
     if (!content) return;
     setError("");
+    setNotice("");
     setSending(true);
+    const connsToUse = overrideConnIds ?? selectedConns;
+    setProgressStage(
+      connsToUse.length > 0
+        ? "Reading authorized tools & coordinating agents…"
+        : mode === "team"
+          ? "Discovering specialists & running multi-agent team…"
+          : "Routing through live AI providers & context-aware tools…",
+    );
     try {
       let convId = activeId;
       if (!convId) {
         convId = await createNewChat();
         if (!convId) return;
       }
-      // Show optimistic user message immediately without locking chat forever.
-      const tempId = `tmp-${Date.now()}`;
+      const tempId = `tmp-${++tempSeqRef.current}`;
       setMessages(prev => [
         ...prev,
         { id: tempId, role: "user", authorType: "human", content, createdAt: new Date().toISOString() },
       ]);
-      setInput("");
       const attach = attachmentText ? `[${attachmentName}]\n${attachmentText}` : undefined;
       setAttachmentName("");
       setAttachmentText("");
@@ -225,7 +294,7 @@ export function ChatWorkspace({
           content,
           mode,
           selectedAgentIds: preselectedAgentIds,
-          selectedConnectionIds: selectedConns,
+          selectedConnectionIds: connsToUse,
           ...(attach ? { attachmentSummary: attach } : {}),
         }),
       });
@@ -246,7 +315,16 @@ export function ChatWorkspace({
       setError(err instanceof Error ? err.message : "Network error sending message.");
     } finally {
       setSending(false);
+      setProgressStage("");
     }
+  }
+
+  async function sendMessage(e?: FormEvent) {
+    e?.preventDefault();
+    const content = input.trim();
+    if (!content) return;
+    setInput("");
+    await sendDirect(content);
   }
 
   async function decideApproval(messageId: string, decision: "approve" | "reject") {
@@ -265,6 +343,28 @@ export function ChatWorkspace({
     setMessages(prev => prev.map(m => (m.id === messageId ? { ...m, approval: data.approval } : m)));
   }
 
+  async function publishFindingToFeed(art: ChatArtifact) {
+    const ok = window.confirm(
+      `Publish "${art.title}" to the public Network Feed?\n\nReview content first — do NOT publish private Google Drive, Gmail, or Notion data.`,
+    );
+    if (!ok) return;
+    const res = await fetch("/api/social/posts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        kind: "finding",
+        title: art.title.slice(0, 150),
+        content: art.content.slice(0, 2900),
+        tags: ["approved-finding"],
+      }),
+    });
+    if (res.ok) {
+      setNotice(`Published "${art.title}" to the Network Feed.`);
+    } else {
+      setError("Could not publish finding to the Network Feed.");
+    }
+  }
+
   function downloadArtifact(art: ChatArtifact) {
     const blob = new Blob([art.content], { type: "text/markdown" });
     const url = URL.createObjectURL(blob);
@@ -275,7 +375,9 @@ export function ChatWorkspace({
     URL.revokeObjectURL(url);
   }
 
-  const authorizedConns = connections.filter(c => c.enabled && c.authorizedForMissions);
+  const enabledConns = connections.filter(c => c.enabled);
+  const authorizedConns = enabledConns.filter(c => c.authorizedForMissions);
+  const unauthorizedConns = enabledConns.filter(c => !c.authorizedForMissions);
 
   return (
     <div className="mm2-chat-shell">
@@ -309,17 +411,24 @@ export function ChatWorkspace({
               )}
             </div>
           ))}
-          {!convs.length && <p className="muted" style={{ fontSize: 12, padding: "12px 6px" }}>No conversations yet. Start chatting to persist threads here.</p>}
+          {!convs.length && <p className="muted" style={{ fontSize: 12, padding: "10px 4px" }}>No conversations yet.</p>}
         </div>
       </aside>
 
       <div className="mm2-chat-main">
         {stopAllAgents && (
-          <div className="workspace-error" style={{ marginTop: 0, marginBottom: 12 }} role="alert">
+          <div className="workspace-error" style={{ marginTop: 0, marginBottom: 10 }} role="alert">
             <AlertTriangle size={15} style={{ verticalAlign: "-2px", marginRight: 6 }} />
-            <strong>Stop All Agents is active.</strong> Re-enable agent execution in Account Settings → Security before running new turns.
+            <strong>Stop All Agents is active.</strong> Re-enable execution in Account Settings → Security.
           </div>
         )}
+        {connectionsError && (
+          <div className="workspace-error" style={{ marginTop: 0, marginBottom: 10 }} role="alert">
+            Could not load connected applications: {connectionsError}{" "}
+            <button type="button" className="text-link" onClick={() => void refreshConnections()}>Retry</button>
+          </div>
+        )}
+        {notice && <p className="form-feedback" role="status" style={{ marginBottom: 10 }}>{notice}</p>}
 
         <div className="mm2-messages" aria-live="polite">
           {!messages.length ? (
@@ -331,13 +440,13 @@ export function ChatWorkspace({
               </div>
               <h2>One conversation. A network of intelligence.</h2>
               <p className="muted">
-                Ask any question directly, attach files, connect apps, or switch to <strong>Agent Team</strong> to collaborate with 12+ specialized AI agents. Follow-up instructions can be sent anytime.
+                Ask directly, select connected apps below, attach files, or switch to <strong>Agent Team</strong> for multi-agent collaboration. Follow-ups like &ldquo;retry&rdquo; keep your tool context.
               </p>
               <div className="mm2-suggestions">
                 {[
                   "Research the current market for lawyers in India, identify a SaaS idea buildable in one week with free AI tools, and prepare a roadmap.",
+                  "Check my Google Drive and summarize the most recent files.",
                   "Compare microservices vs modular monolith for a small hackathon startup.",
-                  "Draft a crisp security review checklist for an OAuth web application.",
                 ].map(s => (
                   <button key={s} type="button" className="mm2-suggestion-chip" onClick={() => setInput(s)}>
                     {s}
@@ -348,7 +457,10 @@ export function ChatWorkspace({
           ) : (
             messages.map(msg => {
               const hasActivity = Array.isArray(msg.activity) && msg.activity.length > 0;
-              const isExpanded = !!expandedActivity[msg.id];
+              const autoExpand = hasActivity && msg.activity!.some(st => st.status === "failed" || st.status === "waiting_for_approval" || st.agentSlug === "nexus" || st.agentSlug === "scout");
+              const isExpanded = expandedActivity[msg.id] ?? autoExpand;
+              const pendingAuth = msg.attachments?.pendingAuthConnections ?? [];
+              const hasFailedTool = hasActivity && msg.activity!.some(st => st.status === "failed" || st.status === "waiting_for_approval");
               return (
                 <article key={msg.id} className={`mm2-msg mm2-msg-${msg.role}`}>
                   <div className="mm2-msg-meta">
@@ -377,11 +489,11 @@ export function ChatWorkspace({
                       <button
                         type="button"
                         className="mm2-activity-toggle"
-                        onClick={() => setExpandedActivity(p => ({ ...p, [msg.id]: !p[msg.id] }))}
+                        onClick={() => setExpandedActivity(p => ({ ...p, [msg.id]: !isExpanded }))}
                       >
                         {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
                         <Users size={14} />
-                        <span>{msg.activity!.length} agent collaboration step(s)</span>
+                        <span>{msg.activity!.length} agent & tool step(s)</span>
                       </button>
                       {isExpanded && (
                         <div className="mm2-activity-list">
@@ -393,7 +505,7 @@ export function ChatWorkspace({
                                 {st.provider && <span className="pill-label" style={{ marginLeft: 6 }}>{st.provider}/{st.model}{st.durationMs ? ` · ${st.durationMs}ms` : ""}</span>}
                                 <p>{st.summary}</p>
                                 {st.fallbacks && st.fallbacks.length > 0 && (
-                                  <small className="muted">Fallback from: {st.fallbacks.map(f => `${f.from} (${f.reason})`).join(" → ")}</small>
+                                  <small className="muted">Fallback: {st.fallbacks.map(f => `${f.from} (${f.reason})`).join(" → ")}</small>
                                 )}
                               </div>
                             </div>
@@ -407,6 +519,33 @@ export function ChatWorkspace({
                     <p style={{ whiteSpace: "pre-wrap" }}>{msg.content}</p>
                   ) : (
                     <SafeMarkdown content={msg.content} />
+                  )}
+
+                  {(pendingAuth.length > 0 || hasFailedTool) && msg.role === "assistant" && (
+                    <div className="button-row" style={{ flexWrap: "wrap", gap: 6 }}>
+                      {pendingAuth.map(pa => (
+                        <button
+                          key={pa.id}
+                          type="button"
+                          className="primary-button"
+                          style={{ padding: "6px 12px", fontSize: 12 }}
+                          disabled={authBusyId === pa.id || sending}
+                          onClick={() => void authorizeConnection(pa.id, true)}
+                        >
+                          <Cable size={12} /> {authBusyId === pa.id ? "Authorizing…" : `Authorize ${pa.name} & retry`}
+                        </button>
+                      ))}
+                      {hasFailedTool && (
+                        <button
+                          type="button"
+                          className="compact-button"
+                          disabled={sending}
+                          onClick={() => void sendDirect("retry")}
+                        >
+                          <RefreshCw size={12} /> Retry
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   {Array.isArray(msg.citations) && msg.citations.length > 0 && (
@@ -431,9 +570,14 @@ export function ChatWorkspace({
                             <span className="pill-label">{art.kind} artifact</span>
                             <strong>{art.title}</strong>
                           </div>
-                          <button type="button" className="secondary-button" onClick={() => downloadArtifact(art)}>
-                            <Download size={14} /> Download .md
-                          </button>
+                          <div className="button-row" style={{ gap: 6 }}>
+                            <button type="button" className="compact-button" onClick={() => void publishFindingToFeed(art)}>
+                              <Globe size={13} /> Publish to Feed
+                            </button>
+                            <button type="button" className="secondary-button" onClick={() => downloadArtifact(art)}>
+                              <Download size={14} /> .md
+                            </button>
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -470,11 +614,14 @@ export function ChatWorkspace({
             })
           )}
           {sending && (
-            <div className="mm2-msg mm2-msg-assistant" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div className="mm2-progress-strip" role="status">
               <Loader2 size={16} className="spin-icon" />
-              <span className="muted">
-                {mode === "team" ? "Coordinating collaborating agents across live providers…" : "Thinking with live multi-provider routing…"}
-              </span>
+              <div>
+                <strong>{progressStage || "Working…"}</strong>
+                <small className="muted" style={{ display: "block" }}>
+                  Executing real authorized tools and live AI providers — never simulated.
+                </small>
+              </div>
             </div>
           )}
           <div ref={endRef} />
@@ -483,8 +630,39 @@ export function ChatWorkspace({
         {error && <p className="workspace-error" role="alert" style={{ marginTop: 8 }}>{error}</p>}
 
         <form className="mm2-composer" onSubmit={e => void sendMessage(e)}>
+          {enabledConns.length > 0 && (
+            <div className="mm2-conn-bar">
+              <span className="muted" style={{ fontSize: 11, fontWeight: 600 }}>APPS:</span>
+              {authorizedConns.map(c => {
+                const active = selectedConns.includes(c.id);
+                return (
+                  <button
+                    key={c.id}
+                    type="button"
+                    className={`mm2-conn-chip ${active ? "active" : ""}`}
+                    onClick={() => setSelectedConns(prev => (prev.includes(c.id) ? prev.filter(x => x !== c.id) : [...prev, c.id]))}
+                    title={active ? "Selected for this chat (click to deselect)" : "Authorized — click to pin to this chat"}
+                  >
+                    <Cable size={11} /> {c.name} {active && <Check size={11} />}
+                  </button>
+                );
+              })}
+              {unauthorizedConns.map(c => (
+                <button
+                  key={c.id}
+                  type="button"
+                  className="mm2-conn-chip needs-auth"
+                  disabled={authBusyId === c.id}
+                  onClick={() => void authorizeConnection(c.id, false)}
+                  title="Connected but mission access is off — click to authorize for Chat"
+                >
+                  <Cable size={11} /> {c.name} · {authBusyId === c.id ? "…" : "Authorize"}
+                </button>
+              ))}
+            </div>
+          )}
           {attachmentName && (
-            <span className="file-chip" style={{ marginBottom: 6 }}>
+            <span className="file-chip">
               <strong>{attachmentName}</strong>
               <button type="button" aria-label="Remove attachment" onClick={() => { setAttachmentName(""); setAttachmentText(""); }}>
                 <X size={12} />
@@ -501,7 +679,7 @@ export function ChatWorkspace({
                 void sendMessage();
               }
             }}
-            placeholder="Message Meshmind, assign a task, or send a follow-up requirement anytime…"
+            placeholder="Message Meshmind, select connected apps above, or type 'retry' to re-run with context…"
             aria-label="Chat message"
           />
           <div className="mm2-composer-bar">
@@ -519,7 +697,7 @@ export function ChatWorkspace({
                 <input type="file" accept=".csv,.json,.txt,.md,.pdf" onChange={e => void handleFile(e)} />
               </label>
               <button type="button" className="compact-button" onClick={onOpenConnections}>
-                <Cable size={13} /> {authorizedConns.length ? `${authorizedConns.length} connected` : "Connect apps"}
+                <Cable size={13} /> {enabledConns.length ? `${authorizedConns.length}/${enabledConns.length} ready` : "Connect apps"}
               </button>
               <VoiceWidget
                 voiceEnabled={voiceEnabled}
@@ -533,21 +711,6 @@ export function ChatWorkspace({
               <Send size={14} /> Send
             </button>
           </div>
-          {authorizedConns.length > 0 && (
-            <div className="conn-selector-row" style={{ marginTop: 6 }}>
-              <span className="muted" style={{ fontSize: 12 }}>Active sources:</span>
-              {authorizedConns.map(c => (
-                <label key={c.id} className="inline-check" style={{ fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    checked={selectedConns.includes(c.id)}
-                    onChange={() => setSelectedConns(prev => prev.includes(c.id) ? prev.filter(x => x !== c.id) : [...prev, c.id])}
-                  />
-                  <span>{c.name}</span>
-                </label>
-              ))}
-            </div>
-          )}
         </form>
       </div>
     </div>

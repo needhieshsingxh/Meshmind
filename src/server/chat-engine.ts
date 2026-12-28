@@ -49,6 +49,106 @@ export type InlineApproval = {
   error?: string;
 };
 
+export type PendingAuthConnection = {
+  id: string;
+  name: string;
+  provider: string;
+  reason: "unauthorized_for_missions" | "disabled";
+};
+
+function isRetryOrFollowUp(text: string): boolean {
+  const t = text.trim();
+  if (!t) return false;
+  if (/^(?:retry|try again|run again|check again|re-?run|do it again|again|continue|go ahead|yes|ok|okay|please retry)\b[.!?]*$/i.test(t)) {
+    return true;
+  }
+  return t.length <= 64 && /\b(?:retry|try again|again|same|those|them|that file|that doc|that page|these files|summarize it|summarize them)\b/i.test(t);
+}
+
+/**
+ * Resolves effective query objective and target connector providers across the
+ * current message AND recent user messages in the same conversation so follow-ups
+ * like "retry" or "summarize those files" retain tool context cleanly.
+ */
+export function resolveEffectiveToolContext(
+  currentMessage: string,
+  priorUserMessages: string[],
+): {
+  effectiveQuery: string;
+  requestedProviders: ReturnType<typeof detectRequestedProviders>;
+  recoveredFromHistory: boolean;
+} {
+  const directProviders = detectRequestedProviders(currentMessage);
+  const pureRetry = /^(?:retry|try again|run again|check again|re-?run|do it again|again|please retry)\b[.!?]*$/i.test(currentMessage.trim());
+  const followUp = isRetryOrFollowUp(currentMessage);
+
+  if (directProviders.length > 0 && !pureRetry) {
+    return { effectiveQuery: currentMessage, requestedProviders: directProviders, recoveredFromHistory: false };
+  }
+
+  let effectiveQuery = currentMessage;
+  let recoveredProviders = directProviders;
+  let recoveredFromHistory = false;
+
+  if (followUp || pureRetry) {
+    for (const prev of priorUserMessages) {
+      if (!prev.trim()) continue;
+      if (/^(?:retry|try again|run again|check again|re-?run|do it again|again|please retry)\b[.!?]*$/i.test(prev.trim())) {
+        continue;
+      }
+      if (pureRetry && effectiveQuery === currentMessage) {
+        effectiveQuery = prev;
+        recoveredFromHistory = true;
+      }
+      if (recoveredProviders.length === 0) {
+        const prevProviders = detectRequestedProviders(prev);
+        if (prevProviders.length > 0) {
+          recoveredProviders = prevProviders;
+          recoveredFromHistory = true;
+          if (effectiveQuery === currentMessage && pureRetry) effectiveQuery = prev;
+        }
+      }
+      if (recoveredProviders.length > 0 && (!pureRetry || effectiveQuery !== currentMessage)) break;
+    }
+  }
+
+  return { effectiveQuery, requestedProviders: recoveredProviders, recoveredFromHistory };
+}
+
+function formatConnectorError(providerName: string, err: unknown): string {
+  const code = (err && typeof err === "object" && "code" in err && typeof (err as { code?: unknown }).code === "string")
+    ? (err as { code: string }).code
+    : err instanceof Error
+      ? err.message
+      : "remote_error";
+  if (code === "remote_auth_rejected") {
+    return `${providerName} rejected authentication (token expired or revoked). Reconnect ${providerName} in Connections and retry.`;
+  }
+  if (code === "connection_not_authorized") {
+    return `${providerName} is not authorized for chat/missions yet. Authorize it in Active sources or Connections and retry.`;
+  }
+  if (code === "connection_disabled") {
+    return `${providerName} is currently disabled. Re-enable it in Connections and retry.`;
+  }
+  if (code === "connection_rate_limited" || code === "rate_limit_exceeded") {
+    return `${providerName} rate limit reached temporarily. Wait a moment and retry.`;
+  }
+  return `${providerName} read failed (${code.replaceAll("_", " ")}). Check the connection in Connections and retry.`;
+}
+
+function providerDisplayName(provider: string): string {
+  switch (provider) {
+    case "google_drive": return "Google Drive";
+    case "gmail": return "Gmail";
+    case "notion": return "Notion";
+    case "github": return "GitHub";
+    case "slack": return "Slack";
+    case "custom_mcp": return "MCP server";
+    case "custom_rest": return "REST API";
+    default: return provider;
+  }
+}
+
 function needsResearch(text: string): boolean {
   return /\b(?:research|current|latest|2025|2026|market|competitors?|pricing|news|tools|free ai|lawyers?|saas idea|search|look up)\b/i.test(text);
 }
@@ -139,26 +239,26 @@ export async function runChatTurn(params: {
     },
   });
 
-  // Update conversation title on first message.
+  // Persist explicit connection selections on the conversation for follow-ups.
   const msgCount = await db().message.count({ where: { conversationId: params.conversationId } });
+  const convUpdateData: { title?: string; updatedAt: Date; selectedConnectionIds?: string[] } = { updatedAt: new Date() };
   if (msgCount <= 1) {
-    await db().conversation.update({
-      where: { id: params.conversationId },
-      data: { title: params.message.trim().slice(0, 72) || "Conversation", updatedAt: new Date() },
-    });
-  } else {
-    await db().conversation.update({
-      where: { id: params.conversationId },
-      data: { updatedAt: new Date() },
-    });
+    convUpdateData.title = params.message.trim().slice(0, 72) || "Conversation";
   }
+  if (params.selectedConnectionIds.length > 0) {
+    convUpdateData.selectedConnectionIds = [...new Set(params.selectedConnectionIds)].slice(0, 5);
+  }
+  await db().conversation.update({
+    where: { id: params.conversationId },
+    data: convUpdateData,
+  });
 
-  // Pull recent conversation context + active workspace/shared memories.
-  const [recentMessages, memories, localAgents, connections] = await Promise.all([
+  // Pull recent conversation context + active memories + ALL session connections (so unauthorized/disabled ones are reported honestly!).
+  const [recentMessages, memories, localAgents, allConnections] = await Promise.all([
     db().message.findMany({
       where: { conversationId: params.conversationId },
       orderBy: { createdAt: "desc" },
-      take: 10,
+      take: 12,
     }),
     db().agentMemory.findMany({
       where: { sessionId: params.sessionId, enabled: true },
@@ -175,10 +275,21 @@ export async function runChatTurn(params: {
       },
     }),
     db().connection.findMany({
-      where: { sessionId: params.sessionId, enabled: true, authorizedForMissions: true },
-      select: { id: true, provider: true, name: true },
+      where: { sessionId: params.sessionId },
+      select: { id: true, provider: true, name: true, enabled: true, authorizedForMissions: true, status: true, lastStatus: true },
     }),
   ]);
+
+  const authorizedConnections = allConnections.filter(c => c.enabled && c.authorizedForMissions);
+  const priorUserMessages = recentMessages
+    .slice(1)
+    .filter(m => m.role === "user")
+    .map(m => m.content);
+
+  const { effectiveQuery, requestedProviders, recoveredFromHistory } = resolveEffectiveToolContext(
+    params.message,
+    priorUserMessages,
+  );
 
   const historyContext = [...recentMessages]
     .reverse()
@@ -189,45 +300,140 @@ export async function runChatTurn(params: {
     ? `\n\nAuthorized workspace memory:\n${memories.map(m => `- [${m.scope}] ${m.key}: ${m.value.slice(0, 240)}`).join("\n")}`
     : "";
 
-  const complex = isComplexTask(params.message, params.mode, !!params.attachmentSummary, params.selectedConnectionIds.length > 0);
   const activity: ActivityStep[] = [];
   const citations: ChatCitation[] = [];
   const artifacts: ChatArtifact[] = [];
+  const pendingAuthConnections: PendingAuthConnection[] = [];
+  const toolFailures: string[] = [];
   let approval: InlineApproval | null = null;
   let contextData = "";
 
-  // Auto-discover named authorized connections when requested.
-  const requestedProviders = detectRequestedProviders(params.message);
-  const autoConns = params.selectedConnectionIds.length
-    ? params.selectedConnectionIds
-    : connections.filter(c => requestedProviders.includes(c.provider as typeof requestedProviders[number])).map(c => c.id);
+  // Resolve target connections from explicit selection OR detected/inherited providers.
+  const targetConnIds: string[] = [];
+  if (params.selectedConnectionIds.length > 0) {
+    for (const cid of params.selectedConnectionIds) {
+      const conn = allConnections.find(c => c.id === cid);
+      if (!conn) continue;
+      if (!conn.enabled) {
+        const msg = `${conn.name} is disabled. Re-enable it in Connections and retry.`;
+        toolFailures.push(msg);
+        activity.push({ agentSlug: "nexus", agentName: "Nexus", role: "Application Integrations", accentColor: "#47B5B8", status: "failed", reason: "connection_disabled", summary: msg });
+      } else if (!conn.authorizedForMissions) {
+        const msg = `${conn.name} is connected, but mission access is turned off. Click "Authorize & retry" below (or enable mission access in Connections).`;
+        pendingAuthConnections.push({ id: conn.id, name: conn.name, provider: conn.provider, reason: "unauthorized_for_missions" });
+        toolFailures.push(msg);
+        activity.push({ agentSlug: "nexus", agentName: "Nexus", role: "Application Integrations", accentColor: "#47B5B8", status: "waiting_for_approval", reason: "mission_access_off", summary: msg });
+      } else if (!targetConnIds.includes(conn.id)) {
+        targetConnIds.push(conn.id);
+      }
+    }
+  } else if (requestedProviders.length > 0) {
+    for (const prov of requestedProviders) {
+      const authMatches = authorizedConnections.filter(c => c.provider === prov);
+      if (authMatches.length > 0) {
+        for (const m of authMatches) {
+          if (!targetConnIds.includes(m.id)) targetConnIds.push(m.id);
+        }
+        continue;
+      }
+      const unauthMatch = allConnections.find(c => c.provider === prov && c.enabled && !c.authorizedForMissions);
+      if (unauthMatch) {
+        const msg = `${unauthMatch.name} is connected, but chat & mission access is currently off. Click "Authorize & retry" below (or toggle "Authorize for missions" in Connections).`;
+        pendingAuthConnections.push({ id: unauthMatch.id, name: unauthMatch.name, provider: unauthMatch.provider, reason: "unauthorized_for_missions" });
+        toolFailures.push(msg);
+        activity.push({ agentSlug: "nexus", agentName: "Nexus", role: "Application Integrations", accentColor: "#47B5B8", status: "waiting_for_approval", reason: "mission_access_off", summary: msg });
+        continue;
+      }
+      const disabledMatch = allConnections.find(c => c.provider === prov && !c.enabled);
+      if (disabledMatch) {
+        const msg = `${disabledMatch.name} is currently disabled/disconnected. Reconnect it in Connections and retry.`;
+        pendingAuthConnections.push({ id: disabledMatch.id, name: disabledMatch.name, provider: disabledMatch.provider, reason: "disabled" });
+        toolFailures.push(msg);
+        activity.push({ agentSlug: "nexus", agentName: "Nexus", role: "Application Integrations", accentColor: "#47B5B8", status: "failed", reason: "connection_disabled", summary: msg });
+        continue;
+      }
+      const label = providerDisplayName(prov);
+      const msg = `${label} is not connected yet. Connect ${label} in the Connections tab, then retry.`;
+      toolFailures.push(msg);
+      activity.push({ agentSlug: "nexus", agentName: "Nexus", role: "Application Integrations", accentColor: "#47B5B8", status: "failed", reason: "connection_missing", summary: msg });
+    }
+  }
 
-  if (autoConns.length > 0) {
+  if (targetConnIds.length > 0) {
     const reads = await Promise.allSettled(
-      autoConns.slice(0, 3).map(cid =>
-        executeAuthorizedConnectionRead(params.sessionId, cid, autoConns, { objectiveQuery: params.message }),
+      targetConnIds.slice(0, 3).map(cid =>
+        executeAuthorizedConnectionRead(params.sessionId, cid, targetConnIds, { objectiveQuery: effectiveQuery }),
       ),
     );
-    for (const r of reads) {
+    reads.forEach((r, idx) => {
+      const connId = targetConnIds[idx];
+      const connMeta = allConnections.find(c => c.id === connId);
+      const label = connMeta?.name ?? providerDisplayName(connMeta?.provider ?? "connector");
       if (r.status === "fulfilled") {
-        contextData += `\n\n### Authorized Source: ${r.value.sourceName}\n${r.value.text.slice(0, 4500)}`;
+        contextData += `\n\n### Authorized Source: ${r.value.sourceName}\n${r.value.text.slice(0, 6000)}`;
         activity.push({
           agentSlug: "nexus",
           agentName: "Nexus",
           role: "Application Integrations",
           accentColor: "#47B5B8",
           status: "completed",
-          reason: `Read authorized ${r.value.provider} source`,
+          reason: recoveredFromHistory
+            ? `Read authorized ${r.value.provider} source (recovered from conversation context)`
+            : `Read authorized ${r.value.provider} source`,
           summary: `Retrieved ${r.value.text.length} chars from ${r.value.sourceName}.`,
         });
+      } else {
+        const msg = formatConnectorError(label, r.reason);
+        toolFailures.push(msg);
+        contextData += `\n\n[Connector Read Error: ${msg}]`;
+        activity.push({
+          agentSlug: "nexus",
+          agentName: "Nexus",
+          role: "Application Integrations",
+          accentColor: "#47B5B8",
+          status: "failed",
+          reason: "connector_read_failed",
+          summary: msg,
+        });
       }
-    }
+    });
+  }
+
+  const complex = isComplexTask(effectiveQuery, params.mode, !!params.attachmentSummary, targetConnIds.length > 0);
+
+  // If the user explicitly asked for a connector that failed/needs authorization and there is NO other data yet, reply honestly immediately with actionable fix instead of letting an LLM hallucinate!
+  if (toolFailures.length > 0 && !contextData.includes("### Authorized Source:") && !params.attachmentSummary && requestedProviders.length > 0 && !needsResearch(effectiveQuery)) {
+    const honestMsg = [
+      "I could not read the requested external application yet:",
+      "",
+      ...toolFailures.map(f => `- ${f}`),
+      "",
+      recoveredFromHistory ? `*(Original request preserved: "${effectiveQuery.slice(0, 140)}")*` : "",
+    ].filter(Boolean).join("\n");
+    const assistantMsg = await db().message.create({
+      data: {
+        conversationId: params.conversationId,
+        sessionId: params.sessionId,
+        role: "assistant",
+        authorType: "system",
+        content: honestMsg,
+        activity: activity as unknown as object,
+        ...(pendingAuthConnections.length ? { attachments: { pendingAuthConnections } as unknown as object } : {}),
+      },
+    });
+    return {
+      ok: true as const,
+      userMessage: userMsg,
+      assistantMessage: assistantMsg,
+      pendingAuthConnections,
+      toolFailures,
+    };
   }
 
   // Real Tavily live internet research (never fabricated when unavailable!).
   let researchNote = "";
-  if (needsResearch(params.message)) {
-    const tavily = await searchTavily(params.sessionId, params.message, 5);
+  if (needsResearch(effectiveQuery)) {
+    const tavily = await searchTavily(params.sessionId, effectiveQuery, 5);
     if (tavily.ok) {
       researchNote = `\n\n### Live Web Research Sources (Tavily)\n${tavily.results.map((r, i) => `[${i + 1}] ${r.title} (${r.url}): ${r.content}`).join("\n\n")}`;
       for (const r of tavily.results) {
@@ -273,7 +479,7 @@ export async function runChatTurn(params: {
           content: `You are Meshmind, a helpful, concise, honest conversational AI workspace powered by a network of specialized AI agents. Answer clearly using Markdown. Never fabricate live web facts, URLs, or connector actions.${memoryBlock}`,
         },
         ...historyContext,
-        { role: "user", content: `${params.message}${contextData}${researchNote}` },
+        { role: "user", content: `${effectiveQuery}${contextData}${researchNote}` },
       ],
     });
     if (!res.ok) {
@@ -306,7 +512,7 @@ export async function runChatTurn(params: {
   }
 
   // Multi-agent dynamic collaboration!
-  const team = selectDynamicTeam(params.message, localAgents, params.selectedAgentIds);
+  const team = selectDynamicTeam(effectiveQuery, localAgents, params.selectedAgentIds);
   const specialistContributions: string[] = [];
   let finalProvider = "groq";
   let finalModel = "openai/gpt-oss-20b";
@@ -342,7 +548,7 @@ export async function runChatTurn(params: {
         ...historyContext.slice(-4),
         {
           role: "user",
-          content: `Objective: ${params.message}${contextData}${researchNote}${specialistContributions.length ? `\n\nPrior teammate findings:\n${specialistContributions.join("\n\n")}` : ""}`,
+          content: `Objective: ${effectiveQuery}${contextData}${researchNote}${specialistContributions.length ? `\n\nPrior teammate findings:\n${specialistContributions.join("\n\n")}` : ""}`,
         },
       ],
     });
@@ -405,7 +611,7 @@ export async function runChatTurn(params: {
       },
       {
         role: "user",
-        content: `Objective: ${params.message}\n\n${specialistContributions.join("\n\n")}${citations.length ? `\n\nVerified web citations:\n${citations.map((c, i) => `[${i + 1}] ${c.title} — ${c.url}`).join("\n")}` : ""}`,
+        content: `Objective: ${effectiveQuery}\n\n${specialistContributions.join("\n\n")}${toolFailures.length ? `\n\nConnector errors (report honestly):\n${toolFailures.map(f => `- ${f}`).join("\n")}` : ""}${citations.length ? `\n\nVerified web citations:\n${citations.map((c, i) => `[${i + 1}] ${c.title} — ${c.url}`).join("\n")}` : ""}`,
       },
     ],
   });
@@ -460,10 +666,11 @@ export async function runChatTurn(params: {
       artifacts: artifacts.length ? (artifacts as unknown as object) : undefined,
       activity: activity as unknown as object,
       approval: approval ? (approval as unknown as object) : undefined,
+      ...(pendingAuthConnections.length ? { attachments: { pendingAuthConnections } as unknown as object } : {}),
     },
   });
 
-  return { ok: true as const, userMessage: userMsg, assistantMessage: assistantMsg, fallbacks: allFallbacks };
+  return { ok: true as const, userMessage: userMsg, assistantMessage: assistantMsg, fallbacks: allFallbacks, pendingAuthConnections, toolFailures };
 }
 
 const generatedAgentSchema = z.object({
