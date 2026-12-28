@@ -64,10 +64,27 @@ export function GeneralComposer({
 
   const showAttendanceThreshold = missionType === "attendance" || /\battendance|उपस्थिति/i.test(objective);
   const authorizedConnections = connections.filter(c => c.enabled && c.authorizedForMissions);
-  // Auto selects live Groq tool-calling when external connectors are attached (if configured), otherwise deterministic verified checks.
-  const effectiveMode: "fixture" | "live" = runMode === "auto"
+  // Keep execution mode honest: never leave stale "live" selected when provider is unavailable.
+  const activeRunMode: "auto" | "fixture" | "live" = runMode === "live" && !live.enabled ? "auto" : runMode;
+  const effectiveMode: "fixture" | "live" = activeRunMode === "auto"
     ? (selectedConns.length > 0 && live.enabled ? "live" : "fixture")
-    : runMode;
+    : activeRunMode;
+  const hasAnySource = documents.length > 0 || selectedConns.length > 0;
+  const looksLikeResearch = missionType === "research" || /\b(?:research|search the web|look up online|latest news|browse web)\b/i.test(objective);
+
+  const executionStatusLabel = (() => {
+    if (selectedConns.length > 0 && effectiveMode === "live") return `Live Groq + ${selectedConns.length} authorized source(s)`;
+    if (selectedConns.length > 0 && effectiveMode !== "live") return "Source selected — enable Live Groq tools";
+    if (effectiveMode === "live" && documents.length > 0) return `Live Groq (${live.model}) on attached file(s)`;
+    if (effectiveMode === "live") return `Live Groq (${live.model}) — no web search tool`;
+    if (documents.length > 0) return "Deterministic verified on attached file(s)";
+    return "No source attached (no live web search)";
+  })();
+
+  function clearFeedback() {
+    if (error) setError("");
+    if (message) setMessage("");
+  }
 
   async function handleFiles(e: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? []);
@@ -91,6 +108,7 @@ export function GeneralComposer({
         parsedDocs.push(data.document);
       }
       setDocuments(prev => [...prev, ...parsedDocs].slice(0, 5));
+      setError("");
       setMessage(`Attached ${parsedDocs.length} validated file(s).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not parse uploaded file.");
@@ -125,6 +143,10 @@ export function GeneralComposer({
     setError("");
     if (objective.trim().length < 5) {
       setError("Describe what you would like your agents to accomplish.");
+      return;
+    }
+    if (!hasAnySource && looksLikeResearch) {
+      setError("Live web search is not available in Meshmind. Attach a document/dataset or select an authorized connected source (GitHub, Notion, Slack, Drive, Gmail, REST, or MCP) for grounded research.");
       return;
     }
     if (selectedConns.length > 0 && effectiveMode !== "live") {
@@ -173,7 +195,7 @@ export function GeneralComposer({
           rows={2}
           disabled={disabled}
           value={objective}
-          onChange={e => setObjective(e.target.value)}
+          onChange={e => { setObjective(e.target.value); clearFeedback(); }}
           placeholder={t(
             "e.g. Compare these two proposals across pricing and SLA, audit this CSV, or summarize my connected GitHub repo…",
             "जैसे: इन दोनों प्रस्तावों की कीमत और SLA की तुलना करें, या इस CSV की गुणवत्ता जाँचें…",
@@ -185,9 +207,9 @@ export function GeneralComposer({
             mode={voiceMode}
             disabled={disabled}
             continuousAvailable
-            onTranscript={text => setObjective(prev => (prev ? `${prev} ${text}` : text).slice(0, 1500))}
-            onError={msg => setError(msg)}
-            onStatus={msg => setMessage(msg)}
+            onTranscript={text => { setObjective(prev => (prev ? `${prev} ${text}` : text).slice(0, 1500)); setError(""); }}
+            onError={msg => { setError(msg); if (msg) setMessage(""); }}
+            onStatus={msg => { setMessage(msg); if (msg && !msg.toLowerCase().includes("cancel")) setError(""); }}
           />
         </div>
       </div>
@@ -198,7 +220,7 @@ export function GeneralComposer({
             <span key={doc.id} className="file-chip">
               <strong>{doc.name}</strong>
               <small>{doc.kind.toUpperCase()}{doc.rowCount !== undefined ? ` · ${doc.rowCount} rows` : ""}</small>
-              <button type="button" aria-label={`Remove ${doc.name}`} onClick={() => setDocuments(prev => prev.filter(d => d.id !== doc.id))}>
+              <button type="button" aria-label={`Remove ${doc.name}`} onClick={() => { setDocuments(prev => prev.filter(d => d.id !== doc.id)); clearFeedback(); }}>
                 <X size={12} />
               </button>
             </span>
@@ -214,7 +236,7 @@ export function GeneralComposer({
               <input
                 type="checkbox"
                 checked={selectedConns.includes(conn.id)}
-                onChange={() => setSelectedConns(prev => prev.includes(conn.id) ? prev.filter(x => x !== conn.id) : [...prev, conn.id])}
+                onChange={() => { setSelectedConns(prev => prev.includes(conn.id) ? prev.filter(x => x !== conn.id) : [...prev, conn.id]); clearFeedback(); }}
               />
               <span>{conn.name} ({conn.kind.toUpperCase()})</span>
             </label>
@@ -232,7 +254,7 @@ export function GeneralComposer({
             <Cable size={14} /> {authorizedConnections.length ? `${authorizedConnections.length} connector(s)` : "Connect sources"}
           </button>
           <span className="muted" style={{ fontSize: 11 }}>
-            Auto: {effectiveMode === "live" ? `Live Groq (${live.model})` : "Deterministic verified"}
+            {executionStatusLabel}
           </span>
         </div>
 
@@ -265,7 +287,7 @@ export function GeneralComposer({
         <div className="composer-settings" style={{ marginTop: 10, marginBottom: 6 }}>
           <div>
             <label htmlFor="mc-type">Workflow</label>
-            <select id="mc-type" value={missionType} disabled={disabled} onChange={e => setMissionType(e.target.value as MissionType | "auto")}>
+            <select id="mc-type" value={missionType} disabled={disabled} onChange={e => { setMissionType(e.target.value as MissionType | "auto"); clearFeedback(); }}>
               <option value="auto">Auto-detect (recommended)</option>
               {Object.entries(missionLabels).map(([k, label]) => (
                 <option key={k} value={k}>{label}</option>
@@ -274,7 +296,7 @@ export function GeneralComposer({
           </div>
           <div>
             <label htmlFor="mc-mode">Execution mode</label>
-            <select id="mc-mode" value={runMode} disabled={disabled} onChange={e => setRunMode(e.target.value as "auto" | "fixture" | "live")}>
+            <select id="mc-mode" value={activeRunMode} disabled={disabled} onChange={e => { setRunMode(e.target.value as "auto" | "fixture" | "live"); clearFeedback(); }}>
               <option value="auto">Auto (recommended)</option>
               <option value="fixture">Deterministic tools only</option>
               <option value="live" disabled={!live.enabled}>

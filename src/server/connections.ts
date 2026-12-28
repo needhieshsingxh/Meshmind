@@ -130,45 +130,64 @@ function safeConnectionDto(row: {
 
 export type ConnectionDto = ReturnType<typeof safeConnectionDto>;
 
+function isValidGoogleRedirectUri(uri: string | undefined): boolean {
+  if (!uri?.trim()) return false;
+  try {
+    const parsed = new URL(uri.trim());
+    const localHttp = parsed.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsed.hostname);
+    return (parsed.protocol === "https:" || localHttp) && parsed.pathname === "/api/integrations/google/callback" && !parsed.search && !parsed.hash;
+  } catch {
+    return false;
+  }
+}
+
 export function googleDriveOAuthStatus(env: Record<string, string | undefined> = process.env) {
-  const credentialsPresent = !!(
-    env.GOOGLE_OAUTH_CLIENT_ID?.trim() &&
-    env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() &&
-    env.GOOGLE_OAUTH_REDIRECT_URI?.trim()
-  );
-  // Keep unavailable until real Google OAuth credentials are configured and live flow is verified.
+  const clientId = env.GOOGLE_OAUTH_CLIENT_ID?.trim() ?? "";
+  const clientSecret = env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() ?? "";
+  const redirectUri = env.GOOGLE_OAUTH_REDIRECT_URI?.trim() ?? "";
+  const credentialsPresent = !!(clientId && clientSecret && redirectUri);
+  const redirectValid = isValidGoogleRedirectUri(redirectUri);
+  const configured = credentialsPresent && redirectValid;
+
   return {
     provider: "google_drive",
-    configured: false,
-    available: false,
+    configured,
+    available: configured,
     credentialsPresent,
+    redirectValid,
     routesImplemented: true,
     scopes: ["https://www.googleapis.com/auth/drive.readonly"],
-    setupNote: credentialsPresent
-      ? "Unavailable — OAuth routes & credentials exist, but end-to-end Google OAuth verification has not been completed in this build."
-      : "Unavailable — set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in .env to enable PKCE read-only Drive OAuth.",
+    setupNote: configured
+      ? "Configured and ready — click Connect to authorize read-only Google Drive access (not connected until you complete Google sign-in)."
+      : credentialsPresent && !redirectValid
+        ? "GOOGLE_OAUTH_REDIRECT_URI must be an HTTPS URL (or localhost HTTP) ending with /api/integrations/google/callback."
+        : "Set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in server environment to enable PKCE read-only Drive OAuth.",
   };
 }
 
 export function connectorOAuthStatus(env: Record<string, string | undefined> = process.env) {
-  const googlePresent = !!(
-    env.GOOGLE_OAUTH_CLIENT_ID?.trim() &&
-    env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() &&
-    env.GOOGLE_OAUTH_REDIRECT_URI?.trim()
-  );
+  const clientId = env.GOOGLE_OAUTH_CLIENT_ID?.trim() ?? "";
+  const clientSecret = env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() ?? "";
+  const redirectUri = env.GOOGLE_OAUTH_REDIRECT_URI?.trim() ?? "";
+  const googlePresent = !!(clientId && clientSecret && redirectUri);
+  const redirectValid = isValidGoogleRedirectUri(redirectUri);
+  const googleConfigured = googlePresent && redirectValid;
   const githubPresent = !!(env.GITHUB_OAUTH_CLIENT_ID?.trim() && env.GITHUB_OAUTH_CLIENT_SECRET?.trim());
   return [
     googleDriveOAuthStatus(env),
     {
       provider: "gmail",
-      configured: false,
-      available: false,
+      configured: googleConfigured,
+      available: googleConfigured,
       credentialsPresent: googlePresent,
+      redirectValid,
       routesImplemented: true,
       scopes: ["https://www.googleapis.com/auth/gmail.readonly"],
-      setupNote: googlePresent
-        ? "Unavailable — Gmail PKCE OAuth routes exist; complete Google Cloud consent verification before enabling."
-        : "Unavailable — set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in .env for read-only Gmail OAuth.",
+      setupNote: googleConfigured
+        ? "Configured and ready — click Connect to authorize read-only Gmail access (never sends or deletes email)."
+        : googlePresent && !redirectValid
+          ? "GOOGLE_OAUTH_REDIRECT_URI must be an HTTPS URL (or localhost HTTP) ending with /api/integrations/google/callback."
+          : "Set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in server environment for read-only Gmail OAuth.",
     },
     {
       provider: "github",

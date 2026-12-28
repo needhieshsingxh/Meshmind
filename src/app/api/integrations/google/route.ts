@@ -26,13 +26,30 @@ export async function GET(request: NextRequest) {
     const clientSecret = process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
     const redirectUri = process.env.GOOGLE_OAUTH_REDIRECT_URI?.trim();
 
+    const origin = (process.env.APP_ORIGIN ?? request.nextUrl.origin).replace(/\/$/, "");
+    const redirectBack = (code: string) =>
+      Response.redirect(`${origin}/workspace?tab=integrations&oauth=${encodeURIComponent(code)}&provider=${encodeURIComponent(provider)}`, 302);
+
     if (!clientId || !clientSecret || !redirectUri) {
-      return json({
-        error: "google_oauth_not_configured",
-        provider,
-        message: `Configure GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in your server environment to enable ${provider === "gmail" ? "Gmail" : "Google Drive"} read-only OAuth.`,
-        requiredScopes: [scope],
-      }, 503);
+      return request.headers.get("accept")?.includes("application/json")
+        ? json({
+          error: "google_oauth_not_configured",
+          provider,
+          message: `Configure GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in your server environment to enable ${provider === "gmail" ? "Gmail" : "Google Drive"} read-only OAuth.`,
+          requiredScopes: [scope],
+        }, 503)
+        : redirectBack("not_configured");
+    }
+
+    let parsedRedirect: URL;
+    try {
+      parsedRedirect = new URL(redirectUri);
+      const localHttp = parsedRedirect.protocol === "http:" && ["localhost", "127.0.0.1"].includes(parsedRedirect.hostname);
+      if ((!localHttp && parsedRedirect.protocol !== "https:") || parsedRedirect.pathname !== "/api/integrations/google/callback" || parsedRedirect.search || parsedRedirect.hash) {
+        return redirectBack("redirect_uri_invalid");
+      }
+    } catch {
+      return redirectBack("redirect_uri_invalid");
     }
 
     const state = randomBytes(32).toString("base64url");

@@ -202,15 +202,44 @@ describe("audit 09ad300 critical regressions", () => {
     }
   });
 
-  it("8. keeps Google Drive marked unavailable even when OAuth environment variables are set", () => {
-    const status = googleDriveOAuthStatus({
+  it("8. distinguishes unconfigured, invalid-redirect, and configured/ready Google Drive OAuth", () => {
+    const missing = googleDriveOAuthStatus({});
+    expect(missing.available).toBe(false);
+    expect(missing.configured).toBe(false);
+    expect(missing.credentialsPresent).toBe(false);
+
+    const badRedirect = googleDriveOAuthStatus({
       GOOGLE_OAUTH_CLIENT_ID: "id-123",
       GOOGLE_OAUTH_CLIENT_SECRET: "secret-456",
-      GOOGLE_OAUTH_REDIRECT_URI: "https://example.com/callback",
+      GOOGLE_OAUTH_REDIRECT_URI: "https://example.com/wrong-path",
     });
-    expect(status.available).toBe(false);
-    expect(status.configured).toBe(false);
-    expect(status.credentialsPresent).toBe(true);
-    expect(status.setupNote).toMatch(/Unavailable/i);
+    expect(badRedirect.configured).toBe(false);
+    expect(badRedirect.available).toBe(false);
+    expect(badRedirect.redirectValid).toBe(false);
+
+    const ready = googleDriveOAuthStatus({
+      GOOGLE_OAUTH_CLIENT_ID: "id-123",
+      GOOGLE_OAUTH_CLIENT_SECRET: "secret-456",
+      GOOGLE_OAUTH_REDIRECT_URI: "https://example.com/api/integrations/google/callback",
+    });
+    expect(ready.available).toBe(true);
+    expect(ready.configured).toBe(true);
+    expect(ready.credentialsPresent).toBe(true);
+    expect(ready.setupNote).toMatch(/not connected until/i);
+  });
+
+  it("9. rejects sourceless research objectives honestly without claiming live web search", () => {
+    const res = planMissionObjective({
+      objective: "Research the latest industry news about AI agents",
+      missionType: "research",
+      documents: [],
+      connectionIds: [],
+      mode: "live",
+    });
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.reason).toBe("no_research_source");
+      expect(res.clarification).toMatch(/web search is not available/i);
+    }
   });
 });

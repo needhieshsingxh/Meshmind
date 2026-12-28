@@ -2,17 +2,11 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import {
-  BookOpen,
   Cable,
   CheckCircle2,
   Copy,
-  Database,
-  FolderOpen,
-  GitBranch,
   KeyRound,
   Lock,
-  Mail,
-  MessageSquare,
   Play,
   Plus,
   RefreshCw,
@@ -22,6 +16,7 @@ import {
   XCircle,
 } from "lucide-react";
 import { CONNECTOR_CATALOG, type ConnectorCatalogEntry, type ConnectorProviderId, type ConnectorStatus } from "@/domain/connector-catalog";
+import { ConnectorBrandIcon } from "./connector-brand-icons";
 import { usePreferences } from "./preferences";
 
 type Connection = {
@@ -86,17 +81,16 @@ type ApiKeyItem = {
   createdAt: string;
 };
 
-function providerIcon(id: ConnectorProviderId) {
-  switch (id) {
-    case "google_drive": return <FolderOpen size={17} />;
-    case "github": return <GitBranch size={17} />;
-    case "gmail": return <Mail size={17} />;
-    case "notion": return <BookOpen size={17} />;
-    case "slack": return <MessageSquare size={17} />;
-    case "custom_mcp": return <Cable size={17} />;
-    default: return <Database size={17} />;
-  }
-}
+const OAUTH_MESSAGES: Record<string, { ok: boolean; text: string }> = {
+  connected: { ok: true, text: "OAuth connected successfully (read-only). Click Test to inspect your items and authorize for missions." },
+  denied: { ok: false, text: "OAuth authorization was cancelled or denied in Google sign-in." },
+  not_configured: { ok: false, text: "Google OAuth environment variables are not configured on this server." },
+  redirect_uri_invalid: { ok: false, text: "GOOGLE_OAUTH_REDIRECT_URI must match {APP_ORIGIN}/api/integrations/google/callback." },
+  invalid_state: { ok: false, text: "OAuth session expired or state check failed. Start Connect again." },
+  token_exchange_failed: { ok: false, text: "Google token exchange failed. Check client secret and authorized redirect URI in Google Cloud Console." },
+  scope_mismatch: { ok: false, text: "Requested read-only scope was not granted. Re-run Connect and approve read-only access." },
+  failed: { ok: false, text: "OAuth callback failed unexpectedly. Check server logs and retry." },
+};
 
 export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Connection[]) => void }) {
   const { t } = usePreferences();
@@ -108,6 +102,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [oauthBanner, setOauthBanner] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Modal state for connecting / reconnecting / editing any catalog entry
   const [modalEntry, setModalEntry] = useState<ConnectorCatalogEntry | null>(null);
@@ -151,6 +146,21 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
       setLoading(false);
     }
   }, [onChanged]);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const oauthResult = params.get("oauth");
+    if (oauthResult) {
+      const mapped = OAUTH_MESSAGES[oauthResult] ?? { ok: false, text: `OAuth returned status: ${oauthResult}` };
+      const providerLabel = params.get("provider") === "gmail" ? "Gmail" : params.get("provider") === "google_drive" ? "Google Drive" : "OAuth";
+      const frame = requestAnimationFrame(() => setOauthBanner({ ok: mapped.ok, text: `${providerLabel}: ${mapped.text}` }));
+      params.delete("oauth");
+      params.delete("provider");
+      const cleanSearch = params.toString();
+      window.history.replaceState(null, "", window.location.pathname + (cleanSearch ? `?${cleanSearch}` : ""));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -407,6 +417,12 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
         </div>
       </div>
 
+      {oauthBanner && (
+        <div className={`oauth-feedback ${oauthBanner.ok ? "oauth-feedback-ok" : "oauth-feedback-err"}`} role={oauthBanner.ok ? "status" : "alert"}>
+          <span>{oauthBanner.text}</span>
+          <button type="button" className="icon-button" aria-label="Dismiss OAuth notice" onClick={() => setOauthBanner(null)}><X size={14} /></button>
+        </div>
+      )}
       {error && !modalEntry && <p className="workspace-error" role="alert">{error}</p>}
       {notice && <p className="form-feedback" role="status">{notice}</p>}
 
@@ -417,32 +433,44 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
           const matches = connections.filter(c => c.provider === entry.id);
           const connected = matches.some(c => c.status === "connected" && c.enabled);
           const oauthInfo = oauthByProvider.get(entry.id);
-          const isOauthUnavailable = entry.authMode === "oauth_pkce" && (!oauthInfo || !oauthInfo.available);
-          const pillStatus: ConnectorStatus = connected ? "connected" : isOauthUnavailable ? "setup_required" : matches.length ? "disconnected" : "disconnected";
-          const pillLabel = connected ? "Connected" : isOauthUnavailable ? "Setup required" : matches.length ? `${matches.length} saved` : "Available";
+          const isOauthConfigured = entry.authMode === "oauth_pkce" && !!oauthInfo?.configured;
+          const isOauthMissing = entry.authMode === "oauth_pkce" && !isOauthConfigured;
+          const pillClass = connected ? "connected" : isOauthMissing ? "setup_required" : isOauthConfigured ? "ready" : matches.length ? "disconnected" : "disconnected";
+          const pillLabel = connected ? "Connected" : isOauthMissing ? "Setup required" : isOauthConfigured ? "Ready" : matches.length ? `${matches.length} saved` : "Available";
 
           return (
             <article key={entry.id} className="connector-card">
               <div className="connector-card-head">
                 <div className="connector-card-title">
-                  <span className="connector-icon-box">{providerIcon(entry.id)}</span>
+                  <span className="connector-icon-box"><ConnectorBrandIcon provider={entry.id} size={18} /></span>
                   <div>
                     <strong>{entry.name}</strong>
                     <small className="muted" style={{ display: "block", fontSize: 11 }}>{entry.category}{entry.priority === 1 ? " · Core" : ""}</small>
                   </div>
                 </div>
-                <span className={`status-pill status-${pillStatus}`}>{pillLabel}</span>
+                <span className={`status-pill status-${pillClass}`}>{pillLabel}</span>
               </div>
               <p>{entry.tagline}</p>
               <div className="connector-card-actions">
-                <button
-                  type="button"
-                  className={connected ? "secondary-button" : "primary-button"}
-                  style={{ padding: "7px 12px", fontSize: 12 }}
-                  onClick={() => openConnectModal(entry)}
-                >
-                  <Plus size={13} /> {entry.authMode === "oauth_pkce" ? "Setup / Connect" : matches.length ? "Add another" : "Connect"}
-                </button>
+                {isOauthConfigured && !connected ? (
+                  <>
+                    <a className="primary-button" style={{ padding: "7px 12px", fontSize: 12 }} href={`/api/integrations/google?provider=${entry.id}`}>
+                      Connect
+                    </a>
+                    <button type="button" className="secondary-button" style={{ padding: "7px 10px", fontSize: 12 }} onClick={() => openConnectModal(entry)}>
+                      Details
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={connected ? "secondary-button" : "primary-button"}
+                    style={{ padding: "7px 12px", fontSize: 12 }}
+                    onClick={() => openConnectModal(entry)}
+                  >
+                    <Plus size={13} /> {entry.authMode === "oauth_pkce" ? (connected ? "Reconnect" : "Configure") : matches.length ? "Add another" : "Connect"}
+                  </button>
+                )}
               </div>
             </article>
           );
@@ -466,7 +494,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
               <article key={conn.id} className="panel-card connection-item">
                 <div className="connection-item-head">
                   <div style={{ display: "flex", gap: 10, alignItems: "flex-start", minWidth: 0 }}>
-                    <span className="connector-icon-box">{providerIcon(conn.provider)}</span>
+                    <span className="connector-icon-box"><ConnectorBrandIcon provider={conn.provider} size={18} /></span>
                     <div style={{ minWidth: 0 }}>
                       <strong style={{ fontSize: 15 }}>{conn.name}</strong>
                       <small className="muted">{entry.name} · {conn.kind.toUpperCase()} · {conn.authType} · {conn.url}</small>
@@ -666,35 +694,38 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
               <div className="stack-gap">
                 {(() => {
                   const info = oauthByProvider.get(modalEntry.id);
+                  const isConfigured = !!info?.configured;
                   return (
-                    <div className="panel-card">
-                      <div className="connection-item-head" style={{ marginBottom: 8 }}>
-                        <strong>OAuth 2.0 PKCE (Read-only)</strong>
-                        <span className={`status-pill status-${info?.available ? "connected" : "setup_required"}`}>
-                          {info?.available ? "Ready" : "Setup required"}
-                        </span>
+                    <>
+                      <div className="panel-card">
+                        <div className="connection-item-head" style={{ marginBottom: 8 }}>
+                          <strong>OAuth 2.0 PKCE (Read-only)</strong>
+                          <span className={`status-pill status-${isConfigured ? "ready" : "setup_required"}`}>
+                            {isConfigured ? "Ready to connect" : "Setup required"}
+                          </span>
+                        </div>
+                        <p className="muted" style={{ fontSize: 12 }}>{info?.setupNote}</p>
+                        <small className="muted" style={{ display: "block", marginTop: 6 }}>Scope: <code>{modalEntry.allowedScopes.join(", ")}</code></small>
                       </div>
-                      <p className="muted" style={{ fontSize: 12 }}>{info?.setupNote}</p>
-                      <small className="muted" style={{ display: "block", marginTop: 6 }}>Scopes: <code>{modalEntry.allowedScopes.join(", ")}</code></small>
-                    </div>
+                      <details className="panel-card">
+                        <summary>Developer setup instructions</summary>
+                        <ol style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12, color: "var(--muted)", display: "grid", gap: 5 }}>
+                          {modalEntry.setupSteps.map((s, i) => <li key={i}>{s}</li>)}
+                        </ol>
+                      </details>
+                      <div className="button-row" style={{ justifyContent: "space-between" }}>
+                        {isConfigured ? (
+                          <a className="primary-button" href={`/api/integrations/google?provider=${modalEntry.id}`}>
+                            Connect {modalEntry.name}
+                          </a>
+                        ) : (
+                          <span className="muted" style={{ fontSize: 12 }}>Configure environment credentials first to enable Connect.</span>
+                        )}
+                        <button type="button" className="secondary-button" onClick={closeModal}>Close</button>
+                      </div>
+                    </>
                   );
                 })()}
-                <div className="panel-card">
-                  <strong style={{ fontSize: 13 }}>Exact configuration steps</strong>
-                  <ol style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12, color: "var(--muted)", display: "grid", gap: 5 }}>
-                    {modalEntry.setupSteps.map((s, i) => <li key={i}>{s}</li>)}
-                  </ol>
-                </div>
-                <div className="button-row" style={{ justifyContent: "space-between" }}>
-                  <a
-                    className="primary-button"
-                    href={`/api/integrations/google?provider=${modalEntry.id}`}
-                    style={!oauthByProvider.get(modalEntry.id)?.credentialsPresent ? { opacity: 0.55 } : undefined}
-                  >
-                    Start OAuth flow
-                  </a>
-                  <button type="button" className="secondary-button" onClick={closeModal}>Close</button>
-                </div>
               </div>
             ) : (
               <form className="connector-form" onSubmit={saveModal}>

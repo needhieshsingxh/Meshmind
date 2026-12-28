@@ -400,7 +400,15 @@ export function planMissionObjective(input: {
     };
   }
 
-  if (!hasDocs && !hasConnections && !["custom", "research", "summarize", "extract"].includes(missionType)) {
+  if (missionType === "research" && !hasDocs && !hasConnections) {
+    return {
+      ok: false,
+      reason: "no_research_source",
+      clarification: "Live web search is not available in Meshmind. Attach a document or dataset (CSV, JSON, TXT, Markdown, or PDF), or connect an authorized source (GitHub, Notion, Slack, Google Drive, Gmail, REST API, or MCP) for grounded research.",
+    };
+  }
+
+  if (!hasDocs && !hasConnections && !["custom", "summarize", "extract"].includes(missionType)) {
     return {
       ok: false,
       reason: "missing_input",

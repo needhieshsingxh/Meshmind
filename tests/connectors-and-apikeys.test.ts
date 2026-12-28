@@ -19,10 +19,11 @@ describe("connector catalog & security boundaries", () => {
     expect(getCatalogEntry("custom_mcp").kind).toBe("mcp");
   });
 
-  it("reports Google Drive and Gmail OAuth unavailable honestly without credentials", () => {
+  it("reports Google Drive and Gmail OAuth unconfigured without credentials and ready with valid callback URI", () => {
     const emptyEnv = {};
     expect(googleDriveOAuthStatus(emptyEnv).available).toBe(false);
-    expect(googleDriveOAuthStatus(emptyEnv).setupNote).toMatch(/Unavailable/i);
+    expect(googleDriveOAuthStatus(emptyEnv).configured).toBe(false);
+    expect(googleDriveOAuthStatus(emptyEnv).setupNote).toMatch(/GOOGLE_OAUTH_CLIENT_ID/i);
     const all = connectorOAuthStatus(emptyEnv);
     const gmail = all.find(x => x.provider === "gmail");
     expect(gmail?.available).toBe(false);
@@ -30,6 +31,15 @@ describe("connector catalog & security boundaries", () => {
     expect(all.find(x => x.provider === "github")?.available).toBe(true);
     expect(all.find(x => x.provider === "notion")?.available).toBe(true);
     expect(all.find(x => x.provider === "slack")?.available).toBe(true);
+
+    const configuredEnv = {
+      GOOGLE_OAUTH_CLIENT_ID: "client-id",
+      GOOGLE_OAUTH_CLIENT_SECRET: "client-secret",
+      GOOGLE_OAUTH_REDIRECT_URI: "http://localhost:3000/api/integrations/google/callback",
+    };
+    const configuredAll = connectorOAuthStatus(configuredEnv);
+    expect(configuredAll.find(x => x.provider === "google_drive")?.configured).toBe(true);
+    expect(configuredAll.find(x => x.provider === "gmail")?.configured).toBe(true);
   });
 
   it("validates query params and rejects prototype pollution keys", () => {
