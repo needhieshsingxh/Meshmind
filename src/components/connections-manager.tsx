@@ -1,7 +1,27 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { Cable, CheckCircle2, Database, KeyRound, Lock, Play, Power, ShieldAlert, Trash2, XCircle } from "lucide-react";
+import {
+  BookOpen,
+  Cable,
+  CheckCircle2,
+  Copy,
+  Database,
+  FolderOpen,
+  GitBranch,
+  KeyRound,
+  Lock,
+  Mail,
+  MessageSquare,
+  Play,
+  Plus,
+  RefreshCw,
+  ShieldAlert,
+  Trash2,
+  X,
+  XCircle,
+} from "lucide-react";
+import { CONNECTOR_CATALOG, type ConnectorCatalogEntry, type ConnectorProviderId, type ConnectorStatus } from "@/domain/connector-catalog";
 import { usePreferences } from "./preferences";
 
 type Connection = {
@@ -9,14 +29,18 @@ type Connection = {
   name: string;
   description: string;
   kind: "api" | "mcp";
+  provider: ConnectorProviderId;
   url: string;
   authType: "none" | "bearer" | "api_key" | "basic" | "custom_headers";
   authHeaderName: string | null;
   hasToken: boolean;
   hasHeaders: boolean;
+  queryParams: Record<string, string> | null;
+  selectedResources: string[];
   permissions: string[];
   enabled: boolean;
   authorizedForMissions: boolean;
+  status: ConnectorStatus;
   lastTestedAt: string | null;
   lastStatus: string | null;
   metadata: {
@@ -26,6 +50,7 @@ type Connection = {
     tools?: { name: string; description: string; readOnlyDeclared: boolean; hasRequiredArgs: boolean }[];
     resources?: { uri: string; name: string; description: string }[];
     prompts?: { name: string; description: string }[];
+    availableResources?: { id: string; label: string; detail?: string }[];
     httpStatus?: number;
     previewSample?: string;
   } | null;
@@ -51,21 +76,42 @@ type OAuthInfo = {
   setupNote: string;
 };
 
+type ApiKeyItem = {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  scopes: string[];
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+  createdAt: string;
+};
+
+function providerIcon(id: ConnectorProviderId) {
+  switch (id) {
+    case "google_drive": return <FolderOpen size={17} />;
+    case "github": return <GitBranch size={17} />;
+    case "gmail": return <Mail size={17} />;
+    case "notion": return <BookOpen size={17} />;
+    case "slack": return <MessageSquare size={17} />;
+    case "custom_mcp": return <Cable size={17} />;
+    default: return <Database size={17} />;
+  }
+}
+
 export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Connection[]) => void }) {
   const { t } = usePreferences();
   const [connections, setConnections] = useState<Connection[]>([]);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [oauth, setOauth] = useState<OAuthInfo[]>([]);
+  const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [editName, setEditName] = useState("");
-  const [editDesc, setEditDesc] = useState("");
 
-  // Create form state
-  const [kind, setKind] = useState<"api" | "mcp">("mcp");
+  // Modal state for connecting / reconnecting / editing any catalog entry
+  const [modalEntry, setModalEntry] = useState<ConnectorCatalogEntry | null>(null);
+  const [editingConn, setEditingConn] = useState<Connection | null>(null);
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [url, setUrl] = useState("");
@@ -73,18 +119,32 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
   const [authHeaderName, setAuthHeaderName] = useState("X-API-Key");
   const [token, setToken] = useState("");
   const [customHeadersText, setCustomHeadersText] = useState("");
+  const [queryParamsText, setQueryParamsText] = useState("");
+  const [selectedResText, setSelectedResText] = useState("");
   const [authorize, setAuthorize] = useState(true);
-  const [perms, setPerms] = useState<string[]>(["read", "list_tools", "read_resources", "call_readonly_tools"]);
+  const [perms, setPerms] = useState<string[]>(["read"]);
+
+  // Inbound API key form
+  const [keyName, setKeyName] = useState("");
+  const [keyScopes, setKeyScopes] = useState<string[]>(["agents:read", "missions:read"]);
+  const [freshSecret, setFreshSecret] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const res = await fetch("/api/connections", { cache: "no-store" });
-      if (!res.ok) throw new Error("Could not load connections.");
-      const data = await res.json();
+      const [cRes, kRes] = await Promise.all([
+        fetch("/api/connections", { cache: "no-store" }),
+        fetch("/api/api-keys", { cache: "no-store" }),
+      ]);
+      if (!cRes.ok) throw new Error("Could not load connections.");
+      const data = await cRes.json();
       setConnections(data.connections ?? []);
       setActivity(data.activity ?? []);
       setOauth(data.oauth ?? []);
       onChanged?.(data.connections ?? []);
+      if (kRes.ok) {
+        const kd = await kRes.json();
+        setApiKeys(kd.apiKeys ?? []);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load connections.");
     } finally {
@@ -94,15 +154,22 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
 
   useEffect(() => {
     const controller = new AbortController();
-    fetch("/api/connections", { cache: "no-store", signal: controller.signal })
-      .then(async res => {
-        if (!res.ok) throw new Error("Could not load connections.");
-        const data = await res.json();
+    Promise.all([
+      fetch("/api/connections", { cache: "no-store", signal: controller.signal }),
+      fetch("/api/api-keys", { cache: "no-store", signal: controller.signal }),
+    ])
+      .then(async ([cRes, kRes]) => {
+        if (!cRes.ok) throw new Error("Could not load connections.");
+        const data = await cRes.json();
         if (controller.signal.aborted) return;
         setConnections(data.connections ?? []);
         setActivity(data.activity ?? []);
         setOauth(data.oauth ?? []);
         onChanged?.(data.connections ?? []);
+        if (kRes.ok) {
+          const kd = await kRes.json();
+          if (!controller.signal.aborted) setApiKeys(kd.apiKeys ?? []);
+        }
       })
       .catch(err => {
         if (!controller.signal.aborted) setError(err instanceof Error ? err.message : "Failed to load connections.");
@@ -113,12 +180,48 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
     return () => controller.abort();
   }, [onChanged]);
 
-  function togglePerm(p: string) {
-    setPerms(prev => prev.includes(p) ? prev.filter(x => x !== p) : [...prev, p]);
+  useEffect(() => {
+    if (!modalEntry) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setModalEntry(null);
+        setEditingConn(null);
+        setToken("");
+        setCustomHeadersText("");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [modalEntry]);
+
+  function openConnectModal(entry: ConnectorCatalogEntry, existing?: Connection) {
+    setError("");
+    setNotice("");
+    setModalEntry(entry);
+    setEditingConn(existing ?? null);
+    setName(existing?.name ?? entry.name);
+    setDescription(existing?.description ?? "");
+    setUrl(existing?.url ?? entry.defaultUrl);
+    setAuthType(existing?.authType ?? (entry.authMode === "token" ? "bearer" : entry.id === "custom_rest" ? "none" : "bearer"));
+    setAuthHeaderName(existing?.authHeaderName ?? "X-API-Key");
+    setToken("");
+    setCustomHeadersText("");
+    setQueryParamsText(existing?.queryParams ? JSON.stringify(existing.queryParams) : "");
+    setSelectedResText(existing?.selectedResources?.join(", ") ?? "");
+    setAuthorize(existing?.authorizedForMissions ?? true);
+    setPerms(existing?.permissions ?? [...entry.defaultPermissions]);
   }
 
-  async function handleCreate(e: FormEvent) {
+  function closeModal() {
+    setModalEntry(null);
+    setEditingConn(null);
+    setToken("");
+    setCustomHeadersText("");
+  }
+
+  async function saveModal(e: FormEvent) {
     e.preventDefault();
+    if (!modalEntry) return;
     setBusy(true);
     setError("");
     setNotice("");
@@ -126,39 +229,74 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
       let customHeaders: Record<string, string> | undefined;
       if (customHeadersText.trim()) {
         const parsed = JSON.parse(customHeadersText);
-        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-          throw new Error("Custom headers must be a JSON object like {\"X-Org\":\"acme\"}.");
-        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error('Custom headers must be JSON, e.g. {"X-Org":"acme"}.');
         customHeaders = parsed as Record<string, string>;
       }
-      const selectedPerms = kind === "api" ? ["read"] : perms.length ? perms : ["list_tools"];
-      const res = await fetch("/api/connections", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
+      let queryParams: Record<string, string> | undefined;
+      if (queryParamsText.trim()) {
+        const parsed = JSON.parse(queryParamsText);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error('Query params must be JSON, e.g. {"limit":"20"}.');
+        queryParams = parsed as Record<string, string>;
+      }
+      const selectedResources = selectedResText
+        .split(",")
+        .map(s => s.trim())
+        .filter(Boolean)
+        .slice(0, 10);
+
+      if (editingConn) {
+        const patch: Record<string, unknown> = {
           name,
           description,
-          kind,
           url,
           authType,
-          ...(authType === "api_key" && authHeaderName.trim() ? { authHeaderName: authHeaderName.trim() } : {}),
-          ...(authType !== "none" && token.trim() ? { token: token.trim() } : {}),
-          ...(customHeaders ? { customHeaders } : {}),
-          permissions: selectedPerms,
+          enabled: true,
           authorizedForMissions: authorize,
-          consent: true,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error === "invalid_public_https_endpoint"
-        ? "Enter a valid public HTTPS URL (no credentials, query string, custom port, or private address)."
-        : String(data.error ?? "Could not create connection").replaceAll("_", " "));
-      setName("");
-      setDescription("");
-      setUrl("");
-      setToken("");
-      setCustomHeadersText("");
-      setNotice("Connection saved securely with encrypted server-side credentials.");
+          permissions: modalEntry.kind === "api" ? ["read"] : perms.length ? perms : ["list_tools"],
+          queryParams: queryParams ?? null,
+          selectedResources,
+          ...(authType === "api_key" && authHeaderName.trim() ? { authHeaderName: authHeaderName.trim() } : {}),
+          ...(token.trim() ? { token: token.trim() } : {}),
+          ...(customHeaders ? { customHeaders } : {}),
+        };
+        const res = await fetch(`/api/connections/${editingConn.id}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(String(data.error ?? "Update failed").replaceAll("_", " "));
+        setNotice(`${name} updated.`);
+      } else {
+        const res = await fetch("/api/connections", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            name,
+            description,
+            kind: modalEntry.kind,
+            provider: modalEntry.id,
+            url,
+            authType,
+            ...(authType === "api_key" && authHeaderName.trim() ? { authHeaderName: authHeaderName.trim() } : {}),
+            ...(authType !== "none" && token.trim() ? { token: token.trim() } : {}),
+            ...(customHeaders ? { customHeaders } : {}),
+            ...(queryParams ? { queryParams } : {}),
+            ...(selectedResources.length ? { selectedResources } : {}),
+            permissions: modalEntry.kind === "api" ? ["read"] : perms.length ? perms : ["list_tools"],
+            authorizedForMissions: authorize,
+            consent: true,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error === "invalid_public_https_endpoint"
+            ? "Enter a valid public HTTPS URL (no embedded credentials, query string, or private address)."
+            : String(data.error ?? "Could not save connection").replaceAll("_", " "));
+        }
+        setNotice(`${name} saved with encrypted credentials. Click Test to verify live connectivity.`);
+      }
+      closeModal();
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not save connection.");
@@ -167,19 +305,16 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
     }
   }
 
-  async function patchConnection(id: string, patch: Record<string, unknown>, message: string) {
-    setBusy(true);
-    setError("");
-    setNotice("");
+  async function patchConn(id: string, patch: Record<string, unknown>, msg: string) {
+    setBusy(true); setError(""); setNotice("");
     try {
-      const res = await fetch("/api/connections/" + id, {
+      const res = await fetch(`/api/connections/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(patch),
       });
-      if (!res.ok) throw new Error("Could not update connection.");
-      setEditingId(null);
-      setNotice(message);
+      if (!res.ok) throw new Error("Update failed.");
+      setNotice(msg);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Update failed.");
@@ -189,19 +324,17 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
   }
 
   async function testConn(conn: Connection) {
-    if (!window.confirm(`Test connection "${conn.name}" (${new URL(conn.url).hostname})? Only public HTTPS endpoints are permitted; no mission data is sent.`)) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
+    if (!window.confirm(`Test connection "${conn.name}" (${new URL(conn.url).hostname})? Read-only DNS-pinned HTTPS call; no mission data is sent.`)) return;
+    setBusy(true); setError(""); setNotice("");
     try {
-      const res = await fetch("/api/connections/" + conn.id, {
+      const res = await fetch(`/api/connections/${conn.id}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ action: "test", consent: true }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(String(data.error ?? "Test failed").replaceAll("_", " "));
-      setNotice(`Connection test succeeded: ${data.status}.`);
+      setNotice(`Verified ${conn.name}: ${data.status}.`);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Connection test failed.");
@@ -212,14 +345,12 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
   }
 
   async function removeConn(conn: Connection) {
-    if (!window.confirm(`Delete connection "${conn.name}" and all encrypted credentials?`)) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
+    if (!window.confirm(`Delete "${conn.name}" and all encrypted credentials?`)) return;
+    setBusy(true); setError(""); setNotice("");
     try {
-      const res = await fetch("/api/connections/" + conn.id, { method: "DELETE" });
+      const res = await fetch(`/api/connections/${conn.id}`, { method: "DELETE" });
       if (!res.ok) throw new Error("Could not delete connection.");
-      setNotice("Connection deleted.");
+      setNotice(`Deleted ${conn.name}.`);
       await load();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Delete failed.");
@@ -228,258 +359,444 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
     }
   }
 
+  async function handleCreateApiKey(e: FormEvent) {
+    e.preventDefault();
+    if (!keyScopes.length) { setError("Select at least one API key scope."); return; }
+    setBusy(true); setError(""); setNotice("");
+    try {
+      const res = await fetch("/api/api-keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: keyName, scopes: keyScopes }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(String(data.error ?? "Could not create API key").replaceAll("_", " "));
+      setFreshSecret(data.secret);
+      setKeyName("");
+      setNotice("API key created. Copy it now — it will never be shown again.");
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "API key creation failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function revokeKey(id: string) {
+    if (!window.confirm("Revoke this API key immediately?")) return;
+    setBusy(true);
+    try {
+      await fetch(`/api/api-keys/${id}`, { method: "DELETE" });
+      setNotice("API key revoked.");
+      await load();
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const oauthByProvider = new Map(oauth.map(o => [o.provider, o]));
+
   return (
     <section className="customer-panel">
       <div className="section-heading">
         <div>
-          <h2>{t("Integrations & Connection Manager", "एकीकरण और कनेक्शन प्रबंधक")}</h2>
+          <h2>{t("Connector Catalog & Integrations", "कनेक्टर कैटलॉग और एकीकरण")}</h2>
           <p className="muted">
-            {t(
-              "Manage HTTPS REST APIs with configurable auth/headers and remote MCP servers using the official MCP SDK over pinned DNS.",
-              "सुरक्षित ऑथ/हेडर के साथ HTTPS REST API और आधिकारिक MCP SDK रिमोट सर्वर प्रबंधित करें।",
-            )}
+            Connect read-only tools via OAuth PKCE, encrypted API tokens, custom REST APIs, or the official MCP SDK. All credentials stay encrypted server-side.
           </p>
         </div>
       </div>
 
-      {error && <p className="workspace-error" role="alert">{error}</p>}
+      {error && !modalEntry && <p className="workspace-error" role="alert">{error}</p>}
       {notice && <p className="form-feedback" role="status">{notice}</p>}
 
-      <div className="connections-layout">
-        <form className="panel-card connector-form" onSubmit={handleCreate}>
-          <h3>{t("Add connection", "नया कनेक्शन जोड़ें")}</h3>
-          <div className="entry-tabs">
-            <button type="button" className={kind === "mcp" ? "active-entry" : ""} onClick={() => setKind("mcp")}>
-              <Cable size={15} /> Remote MCP
-            </button>
-            <button type="button" className={kind === "api" ? "active-entry" : ""} onClick={() => setKind("api")}>
-              <Database size={15} /> REST API
-            </button>
-          </div>
-          <label htmlFor="conn-name">Connection name</label>
-          <input id="conn-name" required minLength={2} maxLength={80} value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Product Docs MCP" />
-          <label htmlFor="conn-desc">Description (optional)</label>
-          <input id="conn-desc" maxLength={240} value={description} onChange={e => setDescription(e.target.value)} placeholder="Read-only documentation and release metrics" />
-          <label htmlFor="conn-url">Public HTTPS endpoint</label>
-          <input id="conn-url" type="url" required value={url} onChange={e => setUrl(e.target.value)} placeholder={kind === "mcp" ? "https://mcp.example.com/mcp" : "https://api.example.com/data"} />
+      {/* Connector Catalog Grid */}
+      <h3 style={{ fontSize: 16, marginTop: 10 }}>Available connectors</h3>
+      <div className="connector-catalog-grid">
+        {CONNECTOR_CATALOG.map(entry => {
+          const matches = connections.filter(c => c.provider === entry.id);
+          const connected = matches.some(c => c.status === "connected" && c.enabled);
+          const oauthInfo = oauthByProvider.get(entry.id);
+          const isOauthUnavailable = entry.authMode === "oauth_pkce" && (!oauthInfo || !oauthInfo.available);
+          const pillStatus: ConnectorStatus = connected ? "connected" : isOauthUnavailable ? "setup_required" : matches.length ? "disconnected" : "disconnected";
+          const pillLabel = connected ? "Connected" : isOauthUnavailable ? "Setup required" : matches.length ? `${matches.length} saved` : "Available";
 
-          <label htmlFor="conn-auth-type">Authentication type</label>
-          <select id="conn-auth-type" value={authType} onChange={e => setAuthType(e.target.value as Connection["authType"])}>
-            <option value="none">No authentication</option>
-            <option value="bearer">Bearer token</option>
-            <option value="api_key">API key header</option>
-            <option value="basic">Basic auth (user:pass)</option>
-            <option value="custom_headers">Custom headers only</option>
-          </select>
-
-          {authType === "api_key" && (
-            <>
-              <label htmlFor="conn-hdr-name">API key header name</label>
-              <input id="conn-hdr-name" value={authHeaderName} onChange={e => setAuthHeaderName(e.target.value)} placeholder="X-API-Key" maxLength={64} />
-            </>
-          )}
-
-          {authType !== "none" && authType !== "custom_headers" && (
-            <>
-              <label htmlFor="conn-token">Credential (encrypted at rest)</label>
-              <input id="conn-token" type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)} placeholder={authType === "basic" ? "username:password" : "Never returned to browser or LLM"} />
-            </>
-          )}
-
-          <label htmlFor="conn-custom-hdrs">Optional custom headers (JSON, encrypted)</label>
-          <textarea id="conn-custom-hdrs" rows={2} value={customHeadersText} onChange={e => setCustomHeadersText(e.target.value)} placeholder='{"X-Workspace-Tag":"research"}' />
-
-          {kind === "mcp" && (
-            <fieldset className="perm-fieldset">
-              <legend>Allowed MCP operations</legend>
-              {[
-                ["list_tools", "Discover tools"],
-                ["read_resources", "Read resources"],
-                ["call_readonly_tools", "Call explicitly authorized read-only tools"],
-              ].map(([key, label]) => (
-                <label key={key} className="inline-check">
-                  <input type="checkbox" checked={perms.includes(key)} onChange={() => togglePerm(key)} />
-                  <span>{label}</span>
-                </label>
-              ))}
-            </fieldset>
-          )}
-
-          <label className="inline-check">
-            <input type="checkbox" checked={authorize} onChange={e => setAuthorize(e.target.checked)} />
-            <span>Authorize this source for explicit selection in missions</span>
-          </label>
-          <p className="muted source-note">
-            <Lock size={13} aria-hidden="true" /> Public HTTPS only · IPv4 DNS pinned · no redirects · no stdio/shell · permissions checked on every call.
-          </p>
-          <button className="primary-button" disabled={busy} type="submit">
-            {busy ? "Saving…" : "Save connection"}
-          </button>
-        </form>
-
-        <div className="saved-connections-col">
-          <h3>{t("Saved connections", "सहेजे गए कनेक्शन")} ({connections.length})</h3>
-          {loading ? (
-            <p className="muted">Loading connections…</p>
-          ) : !connections.length ? (
-            <div className="empty-panel">
-              <Cable size={22} />
-              <p>No external connections configured yet. Add a trusted HTTPS REST or MCP endpoint on the left.</p>
-            </div>
-          ) : (
-            <div className="connection-list">
-              {connections.map(conn => (
-                <article key={conn.id} className="panel-card connection-item">
-                  {editingId === conn.id ? (
-                    <div className="connector-form" style={{ margin: 0 }}>
-                      <input value={editName} onChange={e => setEditName(e.target.value)} aria-label="Edit connection name" />
-                      <input value={editDesc} onChange={e => setEditDesc(e.target.value)} aria-label="Edit connection description" placeholder="Description" />
-                      <div className="button-row">
-                        <button type="button" className="primary-button" disabled={busy} onClick={() => void patchConnection(conn.id, { name: editName, description: editDesc }, "Connection updated.")}>Save</button>
-                        <button type="button" className="secondary-button" onClick={() => setEditingId(null)}>Cancel</button>
-                      </div>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="connection-item-head">
-                        <div>
-                          <span className="pill-label">{conn.kind.toUpperCase()} · {conn.authType}</span>
-                          <strong>{conn.name}</strong>
-                          <small className="muted">{conn.url}</small>
-                        </div>
-                        <span className={conn.enabled ? "success" : "muted"}>
-                          {conn.enabled ? "Enabled" : "Disabled"}
-                        </span>
-                      </div>
-                      {conn.description && <p className="muted">{conn.description}</p>}
-                      <div className="connection-meta">
-                        <span>{conn.hasToken ? <><KeyRound size={12} /> Credential encrypted</> : "No credential"}</span>
-                        {conn.hasHeaders && <span>Custom headers encrypted</span>}
-                        <span>{conn.authorizedForMissions ? "Mission access: Authorized" : "Mission access: Off"}</span>
-                        <span>Last test: {conn.lastStatus ?? "Not tested"}</span>
-                      </div>
-
-                      {conn.metadata?.previewSample && (
-                        <details>
-                          <summary>Returned data preview</summary>
-                          <pre>{conn.metadata.previewSample}</pre>
-                        </details>
-                      )}
-
-                      {conn.metadata?.tools && conn.metadata.tools.length > 0 && (
-                        <details>
-                          <summary>Discovered MCP tools ({conn.metadata.tools.length}) — explicit authorization required</summary>
-                          <ul className="result-checks">
-                            {conn.metadata.tools.map(tool => {
-                              const currentAllowed = conn.metadata?.allowedTools ?? [];
-                              const isAllowed = currentAllowed.includes(tool.name);
-                              return (
-                                <li key={tool.name}>
-                                  <label className="inline-check">
-                                    <input
-                                      type="checkbox"
-                                      disabled={busy || !tool.readOnlyDeclared}
-                                      checked={isAllowed}
-                                      onChange={() => {
-                                        const next = isAllowed ? currentAllowed.filter(n => n !== tool.name) : [...currentAllowed, tool.name];
-                                        void patchConnection(conn.id, { allowedTools: next }, `Updated explicit tool allowlist (${next.length} allowed).`);
-                                      }}
-                                    />
-                                    <code>{tool.name}</code>
-                                  </label>
-                                  <span className="muted">
-                                    {tool.readOnlyDeclared ? (isAllowed ? "authorized" : "not authorized") : "blocked (non-readonly)"}
-                                    {tool.hasRequiredArgs ? " · requires args (AJV validated)" : ""}
-                                    {tool.description ? ` — ${tool.description}` : ""}
-                                  </span>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        </details>
-                      )}
-
-                      {conn.metadata?.resources && conn.metadata.resources.length > 0 && (
-                        <details>
-                          <summary>Discovered resources ({conn.metadata.resources.length})</summary>
-                          <ul className="result-checks">
-                            {conn.metadata.resources.map(r => (
-                              <li key={r.uri}><code>{r.name}</code> <span className="muted">{r.uri}</span></li>
-                            ))}
-                          </ul>
-                        </details>
-                      )}
-
-                      {conn.metadata?.prompts && conn.metadata.prompts.length > 0 && (
-                        <details>
-                          <summary>Discovered prompts ({conn.metadata.prompts.length})</summary>
-                          <ul className="result-checks">
-                            {conn.metadata.prompts.map(p => (
-                              <li key={p.name}><code>{p.name}</code> <span className="muted">{p.description}</span></li>
-                            ))}
-                          </ul>
-                        </details>
-                      )}
-
-                      <div className="button-row">
-                        <button type="button" className="compact-button" disabled={busy || !conn.enabled} onClick={() => void testConn(conn)}>
-                          <Play size={13} /> Test
-                        </button>
-                        <button type="button" className="compact-button" disabled={busy} onClick={() => { setEditingId(conn.id); setEditName(conn.name); setEditDesc(conn.description); }}>
-                          Edit
-                        </button>
-                        <button
-                          type="button"
-                          className="compact-button"
-                          disabled={busy}
-                          onClick={() => void patchConnection(conn.id, { authorizedForMissions: !conn.authorizedForMissions }, conn.authorizedForMissions ? "Mission access revoked." : "Authorized for missions.")}
-                        >
-                          {conn.authorizedForMissions ? "Revoke mission access" : "Authorize for missions"}
-                        </button>
-                        <button
-                          type="button"
-                          className="compact-button"
-                          disabled={busy}
-                          onClick={() => void patchConnection(conn.id, { enabled: !conn.enabled }, conn.enabled ? "Connection disabled." : "Connection enabled.")}
-                        >
-                          <Power size={13} /> {conn.enabled ? "Disable" : "Enable"}
-                        </button>
-                        {(conn.hasToken || conn.hasHeaders) && (
-                          <button
-                            type="button"
-                            className="compact-button"
-                            disabled={busy}
-                            onClick={() => void patchConnection(conn.id, { token: null, customHeaders: null }, "Encrypted credentials revoked.")}
-                          >
-                            Revoke credentials
-                          </button>
-                        )}
-                        <button type="button" className="compact-button danger" disabled={busy} onClick={() => void removeConn(conn)}>
-                          <Trash2 size={13} /> Delete
-                        </button>
-                      </div>
-                    </>
-                  )}
-                </article>
-              ))}
-            </div>
-          )}
-
-          {oauth.map(provider => (
-            <article key={provider.provider} className="panel-card oauth-card">
-              <div className="connection-item-head">
-                <strong>Google Drive (Read-only PKCE OAuth)</strong>
-                <span className={provider.available ? "success" : "muted"}>
-                  {provider.available ? "Available" : "Unavailable"}
-                </span>
+          return (
+            <article key={entry.id} className="connector-card">
+              <div className="connector-card-head">
+                <div className="connector-card-title">
+                  <span className="connector-icon-box">{providerIcon(entry.id)}</span>
+                  <div>
+                    <strong>{entry.name}</strong>
+                    <small className="muted" style={{ display: "block", fontSize: 11 }}>{entry.category}{entry.priority === 1 ? " · Core" : ""}</small>
+                  </div>
+                </div>
+                <span className={`status-pill status-${pillStatus}`}>{pillLabel}</span>
               </div>
-              <p className="muted">{provider.setupNote}</p>
-              <small className="muted">Scope: <code>{provider.scopes.join(", ")}</code></small>
+              <p>{entry.tagline}</p>
+              <div className="connector-card-actions">
+                <button
+                  type="button"
+                  className={connected ? "secondary-button" : "primary-button"}
+                  style={{ padding: "7px 12px", fontSize: 12 }}
+                  onClick={() => openConnectModal(entry)}
+                >
+                  <Plus size={13} /> {entry.authMode === "oauth_pkce" ? "Setup / Connect" : matches.length ? "Add another" : "Connect"}
+                </button>
+              </div>
             </article>
-          ))}
-        </div>
+          );
+        })}
       </div>
 
+      {/* Active / Saved Connections */}
+      <h3 style={{ fontSize: 17, marginTop: 26 }}>Your connections ({connections.length})</h3>
+      {loading ? (
+        <p className="muted">Loading connections…</p>
+      ) : !connections.length ? (
+        <div className="empty-panel">
+          <Cable size={22} />
+          <p>No connections configured yet. Choose a connector from the catalog above.</p>
+        </div>
+      ) : (
+        <div className="connection-list" style={{ marginTop: 10 }}>
+          {connections.map(conn => {
+            const entry = CONNECTOR_CATALOG.find(c => c.id === conn.provider) ?? CONNECTOR_CATALOG[2];
+            return (
+              <article key={conn.id} className="panel-card connection-item">
+                <div className="connection-item-head">
+                  <div style={{ display: "flex", gap: 10, alignItems: "flex-start", minWidth: 0 }}>
+                    <span className="connector-icon-box">{providerIcon(conn.provider)}</span>
+                    <div style={{ minWidth: 0 }}>
+                      <strong style={{ fontSize: 15 }}>{conn.name}</strong>
+                      <small className="muted">{entry.name} · {conn.kind.toUpperCase()} · {conn.authType} · {conn.url}</small>
+                    </div>
+                  </div>
+                  <span className={`status-pill status-${conn.status}`}>
+                    {conn.status === "connected" ? "Connected" : conn.status === "error" ? "Error" : "Disconnected"}
+                  </span>
+                </div>
+                <div className="connection-meta">
+                  <span>{conn.hasToken ? <><KeyRound size={12} /> Token encrypted</> : "No token"}</span>
+                  {conn.hasHeaders && <span>Headers encrypted</span>}
+                  {conn.queryParams && <span>{Object.keys(conn.queryParams).length} query param(s)</span>}
+                  <span>{conn.authorizedForMissions ? "Mission access: Authorized" : "Mission access: Off"}</span>
+                  <span>Last test: {conn.lastStatus ?? "Not tested"}</span>
+                </div>
+
+                {conn.metadata?.availableResources && conn.metadata.availableResources.length > 0 && (
+                  <details>
+                    <summary>Discovered items ({conn.metadata.availableResources.length}) — select items for missions</summary>
+                    <ul className="mcp-tool-list">
+                      {conn.metadata.availableResources.map(item => {
+                        const checked = conn.selectedResources.includes(item.id);
+                        return (
+                          <li key={item.id}>
+                            <input
+                              type="checkbox"
+                              disabled={busy}
+                              checked={checked}
+                              onChange={() => {
+                                const next = checked ? conn.selectedResources.filter(x => x !== item.id) : [...conn.selectedResources, item.id];
+                                void patchConn(conn.id, { selectedResources: next }, `Selected ${next.length} resource(s).`);
+                              }}
+                            />
+                            <div>
+                              <strong>{item.label}</strong>
+                              <small className="muted" style={{ display: "block" }}>{item.id}{item.detail ? ` · ${item.detail}` : ""}</small>
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </details>
+                )}
+
+                {conn.metadata?.tools && conn.metadata.tools.length > 0 && (
+                  <details>
+                    <summary>Discovered MCP tools ({conn.metadata.tools.length}) — explicit authorization required</summary>
+                    <ul className="mcp-tool-list">
+                      {conn.metadata.tools.map(tool => {
+                        const allowed = conn.metadata?.allowedTools ?? [];
+                        const isAllowed = allowed.includes(tool.name);
+                        return (
+                          <li key={tool.name}>
+                            <input
+                              type="checkbox"
+                              disabled={busy || !tool.readOnlyDeclared}
+                              checked={isAllowed}
+                              onChange={() => {
+                                const next = isAllowed ? allowed.filter(n => n !== tool.name) : [...allowed, tool.name];
+                                void patchConn(conn.id, { allowedTools: next }, `Updated allowlist (${next.length} tool(s)).`);
+                              }}
+                            />
+                            <div>
+                              <code>{tool.name}</code>{" "}
+                              <span className="muted">
+                                {tool.readOnlyDeclared ? (isAllowed ? "· authorized" : "· not authorized") : "· blocked (non-readonly)"}
+                                {tool.hasRequiredArgs ? " · requires args (AJV validated)" : ""}
+                              </span>
+                              {tool.description && <small className="muted" style={{ display: "block", marginTop: 2 }}>{tool.description}</small>}
+                            </div>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </details>
+                )}
+
+                {conn.metadata?.previewSample && (
+                  <details>
+                    <summary>Returned data preview</summary>
+                    <pre>{conn.metadata.previewSample}</pre>
+                  </details>
+                )}
+
+                <div className="button-row" style={{ marginTop: 8 }}>
+                  <button type="button" className="compact-button" disabled={busy || !conn.enabled} onClick={() => void testConn(conn)}>
+                    <Play size={13} /> Test
+                  </button>
+                  <button type="button" className="compact-button" disabled={busy} onClick={() => openConnectModal(entry, conn)}>
+                    <RefreshCw size={13} /> {conn.enabled ? "Edit / Reconnect" : "Reconnect"}
+                  </button>
+                  <button
+                    type="button"
+                    className="compact-button"
+                    disabled={busy}
+                    onClick={() => void patchConn(conn.id, { authorizedForMissions: !conn.authorizedForMissions }, conn.authorizedForMissions ? "Mission access revoked." : "Authorized for missions.")}
+                  >
+                    {conn.authorizedForMissions ? "Revoke mission access" : "Authorize for missions"}
+                  </button>
+                  {conn.enabled && (
+                    <button
+                      type="button"
+                      className="compact-button"
+                      disabled={busy}
+                      onClick={() => void patchConn(conn.id, { disconnect: true }, "Disconnected and credentials cleared.")}
+                    >
+                      Disconnect
+                    </button>
+                  )}
+                  <button type="button" className="compact-button danger" disabled={busy} onClick={() => void removeConn(conn)}>
+                    <Trash2 size={13} /> Delete
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Inbound Meshmind API Keys */}
+      <div className="panel-card" style={{ marginTop: 24 }}>
+        <div className="connection-item-head">
+          <div>
+            <h3 style={{ margin: 0, fontSize: 16 }}><KeyRound size={15} style={{ display: "inline", marginRight: 6 }} />Inbound Meshmind API Keys</h3>
+            <p className="muted" style={{ fontSize: 12, marginTop: 3 }}>
+              Generate scoped, revocable keys to call <code>/api/agents</code>, <code>/api/runs</code>, and <code>/api/missions</code> programmatically. SHA-256 hashed at rest.
+            </p>
+          </div>
+        </div>
+
+        {freshSecret && (
+          <div className="api-secret-box" style={{ marginTop: 10 }}>
+            <strong>Copy your API key now — it will never be shown again:</strong>
+            <code>{freshSecret}</code>
+            <div className="button-row">
+              <button type="button" className="compact-button" onClick={() => { void navigator.clipboard?.writeText(freshSecret); setNotice("API key copied."); }}>
+                <Copy size={13} /> Copy
+              </button>
+              <button type="button" className="compact-button" onClick={() => setFreshSecret(null)}>Dismiss</button>
+            </div>
+          </div>
+        )}
+
+        <form className="inline-form" style={{ marginTop: 12 }} onSubmit={handleCreateApiKey}>
+          <input required minLength={2} maxLength={80} value={keyName} onChange={e => setKeyName(e.target.value)} placeholder="Key label (e.g. CI Automation)" aria-label="API key name" />
+          <div className="chip-checks">
+            {(["agents:read", "missions:read", "missions:run"] as const).map(scope => (
+              <label key={scope} className="inline-check">
+                <input type="checkbox" checked={keyScopes.includes(scope)} onChange={() => setKeyScopes(p => p.includes(scope) ? p.filter(x => x !== scope) : [...p, scope])} />
+                <span><code>{scope}</code></span>
+              </label>
+            ))}
+          </div>
+          <button type="submit" className="primary-button" disabled={busy}>Generate key</button>
+        </form>
+
+        {apiKeys.length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            {apiKeys.map(k => (
+              <div key={k.id} className="apikey-row">
+                <div>
+                  <strong>{k.name}</strong> <code className="muted">{k.keyPrefix}…</code>
+                  <small className="muted" style={{ display: "block" }}>
+                    Scopes: {k.scopes.join(", ")} · {k.revokedAt ? "Revoked" : k.lastUsedAt ? `Last used ${new Date(k.lastUsedAt).toLocaleString()}` : "Never used"}
+                  </small>
+                </div>
+                {!k.revokedAt && (
+                  <button type="button" className="compact-button danger" disabled={busy} onClick={() => void revokeKey(k.id)}>Revoke</button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+
+        <details style={{ marginTop: 10 }}>
+          <summary>Usage example (curl)</summary>
+          <pre>{`curl -H "Authorization: Bearer mmk_YOUR_KEY" http://localhost:3000/api/agents`}</pre>
+        </details>
+      </div>
+
+      {/* Modal for Connect / Reconnect / Setup */}
+      {modalEntry && (
+        <div className="mm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="conn-modal-title" onClick={e => { if (e.target === e.currentTarget) closeModal(); }}>
+          <div className="mm-modal">
+            <div className="mm-modal-head">
+              <div>
+                <h3 id="conn-modal-title">{editingConn ? `Edit / Reconnect ${editingConn.name}` : `Connect ${modalEntry.name}`}</h3>
+                <p>{modalEntry.tagline}</p>
+              </div>
+              <button type="button" className="icon-button" aria-label="Close modal" onClick={closeModal}><X size={16} /></button>
+            </div>
+
+            {error && <p className="workspace-error" role="alert" style={{ marginTop: 0, marginBottom: 12 }}>{error}</p>}
+
+            {modalEntry.authMode === "oauth_pkce" ? (
+              <div className="stack-gap">
+                {(() => {
+                  const info = oauthByProvider.get(modalEntry.id);
+                  return (
+                    <div className="panel-card">
+                      <div className="connection-item-head" style={{ marginBottom: 8 }}>
+                        <strong>OAuth 2.0 PKCE (Read-only)</strong>
+                        <span className={`status-pill status-${info?.available ? "connected" : "setup_required"}`}>
+                          {info?.available ? "Ready" : "Setup required"}
+                        </span>
+                      </div>
+                      <p className="muted" style={{ fontSize: 12 }}>{info?.setupNote}</p>
+                      <small className="muted" style={{ display: "block", marginTop: 6 }}>Scopes: <code>{modalEntry.allowedScopes.join(", ")}</code></small>
+                    </div>
+                  );
+                })()}
+                <div className="panel-card">
+                  <strong style={{ fontSize: 13 }}>Exact configuration steps</strong>
+                  <ol style={{ margin: "8px 0 0", paddingLeft: 18, fontSize: 12, color: "var(--muted)", display: "grid", gap: 5 }}>
+                    {modalEntry.setupSteps.map((s, i) => <li key={i}>{s}</li>)}
+                  </ol>
+                </div>
+                <div className="button-row" style={{ justifyContent: "space-between" }}>
+                  <a
+                    className="primary-button"
+                    href={`/api/integrations/google?provider=${modalEntry.id}`}
+                    style={!oauthByProvider.get(modalEntry.id)?.credentialsPresent ? { opacity: 0.55 } : undefined}
+                  >
+                    Start OAuth flow
+                  </a>
+                  <button type="button" className="secondary-button" onClick={closeModal}>Close</button>
+                </div>
+              </div>
+            ) : (
+              <form className="connector-form" onSubmit={saveModal}>
+                <details style={{ marginBottom: 4 }}>
+                  <summary>Setup instructions for {modalEntry.name}</summary>
+                  <ol style={{ margin: "6px 0 0", paddingLeft: 18, fontSize: 12, color: "var(--muted)", display: "grid", gap: 4 }}>
+                    {modalEntry.setupSteps.map((s, i) => <li key={i}>{s}</li>)}
+                  </ol>
+                </details>
+
+                <label htmlFor="m-name">Connection name</label>
+                <input id="m-name" required minLength={2} maxLength={80} value={name} onChange={e => setName(e.target.value)} />
+
+                <label htmlFor="m-url">Public HTTPS endpoint</label>
+                <input id="m-url" type="url" required value={url} onChange={e => setUrl(e.target.value)} placeholder={modalEntry.defaultUrl || (modalEntry.kind === "mcp" ? "https://mcp.example.com/mcp" : "https://api.example.com/data")} readOnly={modalEntry.authMode === "token"} />
+
+                {modalEntry.authMode === "configurable" && (
+                  <>
+                    <label htmlFor="m-auth-type">Authentication type</label>
+                    <select id="m-auth-type" value={authType} onChange={e => setAuthType(e.target.value as Connection["authType"])}>
+                      <option value="none">No authentication</option>
+                      <option value="bearer">Bearer / OAuth access token</option>
+                      <option value="api_key">API key header</option>
+                      <option value="basic">Basic auth (user:pass)</option>
+                      <option value="custom_headers">Custom headers only</option>
+                    </select>
+                  </>
+                )}
+
+                {authType === "api_key" && (
+                  <>
+                    <label htmlFor="m-hdr">API key header name</label>
+                    <input id="m-hdr" value={authHeaderName} onChange={e => setAuthHeaderName(e.target.value)} maxLength={64} />
+                  </>
+                )}
+
+                {authType !== "none" && authType !== "custom_headers" && (
+                  <>
+                    <label htmlFor="m-token">{modalEntry.tokenLabel ?? "Credential"} {editingConn ? "(leave blank to keep current)" : "(encrypted server-side)"}</label>
+                    <input id="m-token" type="password" autoComplete="off" value={token} onChange={e => setToken(e.target.value)} placeholder={modalEntry.tokenPlaceholder ?? "Never returned to browser or LLM"} required={!editingConn && modalEntry.authMode === "token"} />
+                  </>
+                )}
+
+                {modalEntry.id === "custom_rest" && (
+                  <>
+                    <label htmlFor="m-qp">Query parameters (optional JSON)</label>
+                    <input id="m-qp" value={queryParamsText} onChange={e => setQueryParamsText(e.target.value)} placeholder='{"limit":"20","status":"active"}' />
+                  </>
+                )}
+
+                {modalEntry.authMode === "configurable" && (
+                  <>
+                    <label htmlFor="m-chdr">Custom headers (optional JSON, encrypted)</label>
+                    <textarea id="m-chdr" rows={2} value={customHeadersText} onChange={e => setCustomHeadersText(e.target.value)} placeholder='{"X-Workspace":"research"}' />
+                  </>
+                )}
+
+                {modalEntry.authMode === "token" && (
+                  <>
+                    <label htmlFor="m-res">Optional target resources (comma-separated)</label>
+                    <input id="m-res" value={selectedResText} onChange={e => setSelectedResText(e.target.value)} placeholder={modalEntry.resourceHint} />
+                  </>
+                )}
+
+                {modalEntry.kind === "mcp" && (
+                  <fieldset className="perm-fieldset">
+                    <legend>Allowed MCP operations</legend>
+                    {[
+                      ["list_tools", "Discover tools"],
+                      ["read_resources", "Read resources"],
+                      ["call_readonly_tools", "Call explicitly allowlisted read-only tools"],
+                    ].map(([k, label]) => (
+                      <label key={k} className="inline-check">
+                        <input type="checkbox" checked={perms.includes(k)} onChange={() => setPerms(p => p.includes(k) ? p.filter(x => x !== k) : [...p, k])} />
+                        <span>{label}</span>
+                      </label>
+                    ))}
+                  </fieldset>
+                )}
+
+                <label className="inline-check">
+                  <input type="checkbox" checked={authorize} onChange={e => setAuthorize(e.target.checked)} />
+                  <span>Authorize this source for explicit selection in missions</span>
+                </label>
+
+                <p className="muted source-note" style={{ fontSize: 11 }}>
+                  <Lock size={12} aria-hidden="true" /> Public HTTPS · IPv4 DNS pinned · no redirects · read-only only · permissions verified on every tool call.
+                </p>
+
+                <div className="button-row" style={{ justifyContent: "flex-end", marginTop: 4 }}>
+                  <button type="button" className="secondary-button" onClick={closeModal}>Cancel</button>
+                  <button type="submit" className="primary-button" disabled={busy}>
+                    {busy ? "Saving…" : editingConn ? "Save changes" : "Save connection"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Activity Log */}
       <h3 className="history-heading">{t("Connection activity log", "कनेक्शन गतिविधि लॉग")}</h3>
       {activity.length ? (
         <ul className="result-checks">

@@ -10,7 +10,8 @@ export const runtime = "nodejs";
 
 export async function GET(request: NextRequest) {
   const origin = process.env.APP_ORIGIN ?? "http://localhost:3000";
-  const redirectBack = (status: string) => NextResponse.redirect(`${origin}/workspace?tab=integrations&oauth=${encodeURIComponent(status)}`);
+  const redirectBack = (status: string, provider = "google_drive") =>
+    NextResponse.redirect(`${origin}/workspace?tab=integrations&oauth=${encodeURIComponent(status)}&provider=${encodeURIComponent(provider)}`);
 
   try {
     const session = await requireSession(request);
@@ -26,14 +27,15 @@ export async function GET(request: NextRequest) {
 
     const stateHash = createHash("sha256").update(state).digest("hex");
     const record = await db().oAuthState.findFirst({
-      where: { stateHash, sessionId: session.id, provider: "google_drive", expiresAt: { gt: new Date() } },
+      where: { stateHash, sessionId: session.id, provider: { in: ["google_drive", "gmail"] }, expiresAt: { gt: new Date() } },
     });
     if (!record) return redirectBack("invalid_state");
 
+    const provider = record.provider as "google_drive" | "gmail";
     // Consume state immediately (one-time use)
     await db().oAuthState.delete({ where: { stateHash } });
     const keySecret = requireBackendConfig().keySecret;
-    const codeVerifier = decryptKey(record.codeVerifierEnc, `oauth:${session.id}:google_drive`, keySecret);
+    const codeVerifier = decryptKey(record.codeVerifierEnc, `oauth:${session.id}:${provider}`, keySecret);
 
     const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
       method: "POST",
@@ -51,15 +53,16 @@ export async function GET(request: NextRequest) {
       signal: AbortSignal.timeout(10_000),
     });
 
-    if (!tokenRes.ok) return redirectBack("token_exchange_failed");
+    if (!tokenRes.ok) return redirectBack("token_exchange_failed", provider);
     const tokenData = z.object({
       access_token: z.string().min(10),
       scope: z.string().optional(),
       expires_in: z.number().optional(),
     }).safeParse(await tokenRes.json());
 
-    if (!tokenData.success || !tokenData.data.scope?.includes("drive.readonly")) {
-      return redirectBack("scope_mismatch");
+    const requiredScope = provider === "gmail" ? "gmail.readonly" : "drive.readonly";
+    if (!tokenData.success || !tokenData.data.scope?.includes(requiredScope)) {
+      return redirectBack("scope_mismatch", provider);
     }
 
     const connId = randomUUID();
@@ -67,21 +70,27 @@ export async function GET(request: NextRequest) {
       data: {
         id: connId,
         sessionId: session.id,
-        name: "Google Drive (Read-only)",
-        description: "OAuth 2.0 PKCE read-only Drive files API connection.",
+        name: provider === "gmail" ? "Gmail (Read-only)" : "Google Drive (Read-only)",
+        description: provider === "gmail"
+          ? "OAuth 2.0 PKCE read-only Gmail inbox connection (never sends or deletes)."
+          : "OAuth 2.0 PKCE read-only Drive files API connection.",
         kind: "api",
-        url: "https://www.googleapis.com/drive/v3/files",
+        provider,
+        url: provider === "gmail"
+          ? "https://gmail.googleapis.com/gmail/v1/users/me/messages"
+          : "https://www.googleapis.com/drive/v3/files",
         authType: "bearer",
         encryptedToken: encryptKey(tokenData.data.access_token, `conn:${session.id}:${connId}`, keySecret),
         hasToken: true,
         permissions: ["read"],
         enabled: true,
         authorizedForMissions: false,
+        status: "connected",
         lastTestedAt: new Date(),
         lastStatus: "oauth_connected",
       },
     });
-    return redirectBack("connected");
+    return redirectBack("connected", provider);
   } catch {
     return redirectBack("failed");
   }

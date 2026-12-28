@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type ChangeEvent } from "react";
-import { ArrowUpRight, Bookmark, Cable, FileUp, ShieldCheck, Sparkles, X } from "lucide-react";
+import { ArrowUpRight, Bookmark, Cable, FileUp, ShieldCheck, SlidersHorizontal, Sparkles, X } from "lucide-react";
 import type { MissionDocument } from "@/domain/document-parser";
 import { MISSION_TEMPLATES, type MissionTemplate } from "@/domain/mission-templates";
 import { missionLabels, type ExecutionMode, type MissionType } from "@/domain/mission-engine";
@@ -12,6 +12,7 @@ type ConnectionSummary = {
   id: string;
   name: string;
   kind: "api" | "mcp";
+  provider?: string;
   enabled: boolean;
   authorizedForMissions: boolean;
 };
@@ -51,7 +52,7 @@ export function GeneralComposer({
   const [objective, setObjective] = useState(prefill?.objective ?? "");
   const [missionType, setMissionType] = useState<MissionType | "auto">(prefill?.missionType ?? "auto");
   const [executionMode, setExecutionMode] = useState<ExecutionMode>(prefill?.executionMode ?? "balanced");
-  const [runMode, setRunMode] = useState<"fixture" | "live">("fixture");
+  const [runMode, setRunMode] = useState<"auto" | "fixture" | "live">("auto");
   const [threshold, setThreshold] = useState(prefill?.threshold ?? 75);
   const [approvalRequired, setApprovalRequired] = useState(false);
   const [selectedConns, setSelectedConns] = useState<string[]>([]);
@@ -63,6 +64,10 @@ export function GeneralComposer({
 
   const showAttendanceThreshold = missionType === "attendance" || /\battendance|उपस्थिति/i.test(objective);
   const authorizedConnections = connections.filter(c => c.enabled && c.authorizedForMissions);
+  // Auto selects live Groq tool-calling when external connectors are attached (if configured), otherwise deterministic verified checks.
+  const effectiveMode: "fixture" | "live" = runMode === "auto"
+    ? (selectedConns.length > 0 && live.enabled ? "live" : "fixture")
+    : runMode;
 
   async function handleFiles(e: ChangeEvent<HTMLInputElement>) {
     const files = Array.from(e.target.files ?? []);
@@ -102,7 +107,6 @@ export function GeneralComposer({
     setExecutionMode(tpl.executionMode);
     if (tpl.threshold) setThreshold(tpl.threshold);
 
-    // Parse template files via server parser so the exact same validation runs.
     const loaded: MissionDocument[] = [];
     for (const sf of tpl.sampleFiles) {
       const mime = sf.kind === "csv" ? "text/csv" : sf.kind === "json" ? "application/json" : sf.kind === "md" ? "text/markdown" : "text/plain";
@@ -114,7 +118,7 @@ export function GeneralComposer({
       if (res.ok && data.document) loaded.push(data.document);
     }
     setDocuments(loaded);
-    setMessage(`Template loaded: ${tpl.title}. Review and click Assign mission when ready.`);
+    setMessage(`Template loaded: ${tpl.title}. Click Assign mission when ready.`);
   }
 
   function submit() {
@@ -123,15 +127,15 @@ export function GeneralComposer({
       setError("Describe what you would like your agents to accomplish.");
       return;
     }
-    if (selectedConns.length > 0 && runMode !== "live") {
+    if (selectedConns.length > 0 && effectiveMode !== "live") {
       setError(
         live.enabled
-          ? "Selected external connections require Live Groq tools mode. Switch Execution to Live Groq tools, or uncheck the connections and upload a file snapshot."
-          : "Deterministic mode cannot read selected external connections. Add a Groq API key in Settings to use Live Groq tools, or import the data as a file snapshot.",
+          ? "Selected external connections require Live Groq tools mode. Open Advanced options to switch to Live Groq tools, or uncheck the connection."
+          : "Selected external connections require Live Groq tools. Add a Groq API key in Settings, or upload a file snapshot instead.",
       );
       return;
     }
-    const useLive = runMode === "live";
+    const useLive = effectiveMode === "live";
     if (useLive && !window.confirm("Send the objective and sanitized input summaries to Groq for tool-calling execution? No saved credentials or tokens are ever shared with the model.")) {
       return;
     }
@@ -150,13 +154,13 @@ export function GeneralComposer({
 
   return (
     <section className="mission-composer general-composer" aria-label="Mission composer">
-      <div className="section-heading">
+      <div className="section-heading" style={{ marginBottom: 10 }}>
         <div>
-          <h2>{t("What would you like your agents to accomplish?", "आप अपने एजेंटों से क्या पूरा करवाना चाहते हैं?")}</h2>
+          <h2 style={{ fontSize: 22 }}>{t("What would you like your agents to accomplish?", "आप अपने एजेंटों से क्या पूरा करवाना चाहते हैं?")}</h2>
           <p className="muted">
             {t(
-              "Attach CSV, JSON, TXT, Markdown, or PDF files, select authorized connections, or dictate via voice.",
-              "CSV, JSON, TXT, Markdown या PDF फ़ाइल जोड़ें, कनेक्शन चुनें या आवाज़ से निर्देश दें।",
+              "Describe an objective in plain language, attach files, or connect authorized tools. Meshmind automatically plans, discovers agents, and verifies results.",
+              "सामान्य भाषा में उद्देश्य लिखें, फ़ाइल जोड़ें या कनेक्टर चुनें। Meshmind स्वतः एजेंट चुनकर परिणाम सत्यापित करेगा।",
             )}
           </p>
         </div>
@@ -166,12 +170,12 @@ export function GeneralComposer({
         <textarea
           aria-label="Mission objective"
           maxLength={1500}
-          rows={3}
+          rows={2}
           disabled={disabled}
           value={objective}
           onChange={e => setObjective(e.target.value)}
           placeholder={t(
-            "e.g. Compare these two proposals across pricing and SLA, or audit this CSV for anomalies…",
+            "e.g. Compare these two proposals across pricing and SLA, audit this CSV, or summarize my connected GitHub repo…",
             "जैसे: इन दोनों प्रस्तावों की कीमत और SLA की तुलना करें, या इस CSV की गुणवत्ता जाँचें…",
           )}
         />
@@ -202,27 +206,9 @@ export function GeneralComposer({
         </div>
       )}
 
-      <div className="composer-attach-row">
-        <label className="compact-button file-import">
-          <FileUp size={15} /> {uploading ? "Parsing…" : "Attach file"}
-          <input type="file" multiple accept=".csv,.json,.txt,.md,.pdf" disabled={disabled || uploading} onChange={e => void handleFiles(e)} />
-        </label>
-        <button type="button" className="compact-button" onClick={onOpenConnections}>
-          <Cable size={15} /> {authorizedConnections.length ? `${authorizedConnections.length} authorized source(s)` : "Connect sources"}
-        </button>
-        <select aria-label="Voice mode" value={voiceMode} onChange={e => setVoiceMode(e.target.value === "transcribe" ? "transcribe" : "translate")} className="mini-select">
-          <option value="translate">Voice → English (auto-detect)</option>
-          <option value="transcribe">Voice → Original language</option>
-        </select>
-        <label className="inline-check compact-check">
-          <input type="checkbox" checked={approvalRequired} onChange={e => setApprovalRequired(e.target.checked)} />
-          <span><ShieldCheck size={13} /> Require my approval before execution</span>
-        </label>
-      </div>
-
       {authorizedConnections.length > 0 && (
         <div className="conn-selector-row">
-          <span className="muted">Include connected sources:</span>
+          <span className="muted">Sources:</span>
           {authorizedConnections.map(conn => (
             <label key={conn.id} className="inline-check">
               <input
@@ -233,55 +219,29 @@ export function GeneralComposer({
               <span>{conn.name} ({conn.kind.toUpperCase()})</span>
             </label>
           ))}
-          {selectedConns.length > 0 && runMode === "fixture" && (
-            <span className="muted" style={{ color: "#e5a445" }}>
-              External sources require <strong>Live Groq tools</strong> execution mode.
-            </span>
-          )}
         </div>
       )}
 
-      <div className="composer-settings">
-        <div>
-          <label htmlFor="mc-type">Workflow</label>
-          <select id="mc-type" value={missionType} disabled={disabled} onChange={e => setMissionType(e.target.value as MissionType | "auto")}>
-            <option value="auto">Auto-detect from objective</option>
-            {Object.entries(missionLabels).map(([k, label]) => (
-              <option key={k} value={k}>{label}</option>
-            ))}
-          </select>
+      <div className="composer-primary-bar">
+        <div className="composer-primary-left">
+          <label className="compact-button file-import">
+            <FileUp size={14} /> {uploading ? "Parsing…" : "Attach file"}
+            <input type="file" multiple accept=".csv,.json,.txt,.md,.pdf" disabled={disabled || uploading} onChange={e => void handleFiles(e)} />
+          </label>
+          <button type="button" className="compact-button" onClick={onOpenConnections}>
+            <Cable size={14} /> {authorizedConnections.length ? `${authorizedConnections.length} connector(s)` : "Connect sources"}
+          </button>
+          <span className="muted" style={{ fontSize: 11 }}>
+            Auto: {effectiveMode === "live" ? `Live Groq (${live.model})` : "Deterministic verified"}
+          </span>
         </div>
-        <div>
-          <label htmlFor="mc-exec">Depth</label>
-          <select id="mc-exec" value={executionMode} disabled={disabled} onChange={e => setExecutionMode(e.target.value as ExecutionMode)}>
-            <option value="fast">Fast · core checks</option>
-            <option value="balanced">Balanced · standard</option>
-            <option value="thorough">Thorough · extended</option>
-          </select>
-        </div>
-        <div>
-          <label htmlFor="mc-mode">Execution</label>
-          <select id="mc-mode" value={runMode} disabled={disabled} onChange={e => setRunMode(e.target.value === "live" ? "live" : "fixture")}>
-            <option value="fixture">Deterministic tools</option>
-            <option value="live" disabled={!live.enabled}>
-              Live Groq tools {live.enabled ? `(${live.model})` : "(add key in Settings)"}
-            </option>
-          </select>
-        </div>
-        {showAttendanceThreshold && (
-          <div>
-            <label htmlFor="mc-threshold">Threshold</label>
-            <div className="threshold-field">
-              <input id="mc-threshold" type="number" min={1} max={100} value={threshold} onChange={e => setThreshold(Math.max(1, Math.min(100, Number(e.target.value) || 75)))} />
-              <span>%</span>
-            </div>
-          </div>
-        )}
+
         <div className="composer-cta-group">
           {onSaveTemplate && objective.trim().length >= 5 && (
             <button
               type="button"
               className="secondary-button"
+              style={{ padding: "9px 12px", fontSize: 13 }}
               disabled={disabled}
               onClick={() => onSaveTemplate({
                 title: objective.trim().slice(0, 60),
@@ -291,20 +251,73 @@ export function GeneralComposer({
                 threshold,
               })}
             >
-              <Bookmark size={15} /> Save
+              <Bookmark size={14} /> Save
             </button>
           )}
           <button type="button" className="primary-button" disabled={disabled || uploading} onClick={submit}>
-            <Sparkles size={15} /> {t("Assign mission", "मिशन सौंपें")} <ArrowUpRight size={16} />
+            <Sparkles size={15} /> {t("Assign mission", "मिशन सौंपें")} <ArrowUpRight size={15} />
           </button>
         </div>
       </div>
+
+      <details className="advanced-drawer">
+        <summary><SlidersHorizontal size={13} /> Advanced execution & approval options</summary>
+        <div className="composer-settings" style={{ marginTop: 10, marginBottom: 6 }}>
+          <div>
+            <label htmlFor="mc-type">Workflow</label>
+            <select id="mc-type" value={missionType} disabled={disabled} onChange={e => setMissionType(e.target.value as MissionType | "auto")}>
+              <option value="auto">Auto-detect (recommended)</option>
+              {Object.entries(missionLabels).map(([k, label]) => (
+                <option key={k} value={k}>{label}</option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="mc-mode">Execution mode</label>
+            <select id="mc-mode" value={runMode} disabled={disabled} onChange={e => setRunMode(e.target.value as "auto" | "fixture" | "live")}>
+              <option value="auto">Auto (recommended)</option>
+              <option value="fixture">Deterministic tools only</option>
+              <option value="live" disabled={!live.enabled}>
+                Live Groq tools {live.enabled ? `(${live.model})` : "(add key in Settings)"}
+              </option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="mc-exec">Depth</label>
+            <select id="mc-exec" value={executionMode} disabled={disabled} onChange={e => setExecutionMode(e.target.value as ExecutionMode)}>
+              <option value="fast">Fast · core checks</option>
+              <option value="balanced">Balanced · standard</option>
+              <option value="thorough">Thorough · extended</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="mc-voice">Voice language mode</label>
+            <select id="mc-voice" value={voiceMode} onChange={e => setVoiceMode(e.target.value === "transcribe" ? "transcribe" : "translate")}>
+              <option value="translate">Auto-detect → English</option>
+              <option value="transcribe">Keep original language</option>
+            </select>
+          </div>
+          {showAttendanceThreshold && (
+            <div>
+              <label htmlFor="mc-threshold">Threshold</label>
+              <div className="threshold-field">
+                <input id="mc-threshold" type="number" min={1} max={100} value={threshold} onChange={e => setThreshold(Math.max(1, Math.min(100, Number(e.target.value) || 75)))} />
+                <span>%</span>
+              </div>
+            </div>
+          )}
+        </div>
+        <label className="inline-check" style={{ marginTop: 6 }}>
+          <input type="checkbox" checked={approvalRequired} onChange={e => setApprovalRequired(e.target.checked)} />
+          <span><ShieldCheck size={13} /> Require my explicit approval before agents execute</span>
+        </label>
+      </details>
 
       {error && <p className="workspace-error" role="alert">{error}</p>}
       {message && <p className="form-feedback" role="status">{message}</p>}
 
       <div className="template-strip">
-        <span className="muted">Try a starter template (explicit synthetic examples):</span>
+        <span className="muted">Starter templates (explicit synthetic examples):</span>
         <div className="template-chips">
           {MISSION_TEMPLATES.map(tpl => (
             <button key={tpl.id} type="button" disabled={disabled || uploading} className="template-chip" onClick={() => void applyTemplate(tpl)}>

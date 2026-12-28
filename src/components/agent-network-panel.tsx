@@ -1,7 +1,7 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
-import { Plus, Search, ShieldCheck } from "lucide-react";
+import { useEffect, useState, type FormEvent } from "react";
+import { Plus, Search, ShieldCheck, X } from "lucide-react";
 import { ALL_CAPABILITIES, ALL_PERMISSIONS, AGENT_ACCENTS, type Capability, type Permission } from "@/domain/discovery";
 import { AgentAvatar } from "./agent-avatar";
 import { usePreferences } from "./preferences";
@@ -31,13 +31,19 @@ export function AgentNetworkPanel({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
-  // Create form
   const [name, setName] = useState("");
   const [roleTitle, setRoleTitle] = useState("Custom Specialist");
   const [description, setDescription] = useState("");
   const [accentColor, setAccentColor] = useState("#47B5B8");
   const [caps, setCaps] = useState<Capability[]>(["analyze", "summarize"]);
   const [perms, setPerms] = useState<Permission[]>(["data:analyze", "doc:read"]);
+
+  useEffect(() => {
+    if (!showCreate) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setShowCreate(false); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showCreate]);
 
   const hasOrbit = agents.some(a => a.slug === "orbit");
 
@@ -106,86 +112,99 @@ export function AgentNetworkPanel({
         <div>
           <h2>{t("Agent Network", "एजेंट नेटवर्क")}</h2>
           <p className="muted">
-            Every agent shares Meshmind’s unified ceramic-and-graphite identity with independent Ed25519 keys, capability scopes, and earned reputation.
+            Unified ceramic-and-graphite Meshmind robots with independent Ed25519 keys, capability scopes, and earned reputation.
           </p>
         </div>
         {!demoMode && (
-          <div className="button-row">
+          <div className="agent-header-actions">
             {!hasOrbit && (
               <button type="button" className="secondary-button" disabled={busy || disabled} onClick={() => void addOrbit()}>
                 <Plus size={15} /> Add Orbit
               </button>
             )}
-            <button type="button" className="primary-button" disabled={busy || disabled} onClick={() => setShowCreate(v => !v)}>
-              <Plus size={15} /> {showCreate ? "Close" : "Create agent"}
+            <button type="button" className="primary-button" disabled={busy || disabled} onClick={() => { setError(""); setShowCreate(true); }}>
+              <Plus size={15} /> Create agent
             </button>
           </div>
         )}
       </div>
 
-      {error && <p className="workspace-error" role="alert">{error}</p>}
+      {error && !showCreate && <p className="workspace-error" role="alert">{error}</p>}
       {notice && <p className="form-feedback" role="status">{notice}</p>}
 
       {showCreate && (
-        <form className="panel-card create-agent-form" onSubmit={createAgent}>
-          <h3>Create custom agent</h3>
-          <p className="muted">Reputation (50/100) and Ed25519 signing identity are assigned server-side and cannot be edited manually.</p>
-          <div className="form-grid-2">
-            <div>
-              <label htmlFor="ag-name">Agent name</label>
-              <input id="ag-name" required minLength={2} maxLength={48} value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Vega" />
+        <div className="mm-modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="create-agent-title" onClick={e => { if (e.target === e.currentTarget) setShowCreate(false); }}>
+          <div className="mm-modal">
+            <div className="mm-modal-head">
+              <div>
+                <h3 id="create-agent-title">Create custom agent</h3>
+                <p>Reputation (50/100) and Ed25519 signing identity are assigned server-side.</p>
+              </div>
+              <button type="button" className="icon-button" aria-label="Close modal" onClick={() => setShowCreate(false)}>
+                <X size={16} />
+              </button>
             </div>
-            <div>
-              <label htmlFor="ag-role">Role title</label>
-              <input id="ag-role" required minLength={2} maxLength={48} value={roleTitle} onChange={e => setRoleTitle(e.target.value)} />
-            </div>
+            {error && <p className="workspace-error" role="alert" style={{ marginTop: 0, marginBottom: 12 }}>{error}</p>}
+            <form className="connector-form" onSubmit={createAgent}>
+              <div className="form-grid-2">
+                <div>
+                  <label htmlFor="ag-name">Agent name</label>
+                  <input id="ag-name" required minLength={2} maxLength={48} value={name} onChange={e => setName(e.target.value)} placeholder="e.g. Vega" />
+                </div>
+                <div>
+                  <label htmlFor="ag-role">Role title</label>
+                  <input id="ag-role" required minLength={2} maxLength={48} value={roleTitle} onChange={e => setRoleTitle(e.target.value)} />
+                </div>
+              </div>
+              <label htmlFor="ag-desc">Description</label>
+              <input id="ag-desc" maxLength={240} value={description} onChange={e => setDescription(e.target.value)} placeholder="Describe what missions this agent specializes in" />
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, flexWrap: "wrap" }}>
+                <div>
+                  <span style={{ display: "block", fontSize: 12, color: "var(--muted)", marginBottom: 6 }}>Accent lighting color</span>
+                  <div className="swatch-row">
+                    {Object.values(AGENT_ACCENTS).slice(0, 6).map(hex => (
+                      <button
+                        key={hex}
+                        type="button"
+                        aria-label={`Select accent ${hex}`}
+                        className={`swatch ${accentColor === hex ? "swatch-active" : ""}`}
+                        style={{ background: hex }}
+                        onClick={() => setAccentColor(hex)}
+                      />
+                    ))}
+                  </div>
+                </div>
+                <AgentAvatar identity={name || "custom"} name={name || "Preview"} capabilities={caps} accentColor={accentColor} size="md" state="idle" />
+              </div>
+              <fieldset className="perm-fieldset">
+                <legend>Capabilities</legend>
+                <div className="chip-checks">
+                  {ALL_CAPABILITIES.map(cap => (
+                    <label key={cap} className="inline-check">
+                      <input type="checkbox" checked={caps.includes(cap)} onChange={() => setCaps(p => p.includes(cap) ? p.filter(x => x !== cap) : [...p, cap])} />
+                      <span>{cap}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <fieldset className="perm-fieldset">
+                <legend>Permissions (read-only boundaries)</legend>
+                <div className="chip-checks">
+                  {ALL_PERMISSIONS.map(perm => (
+                    <label key={perm} className="inline-check">
+                      <input type="checkbox" checked={perms.includes(perm)} onChange={() => setPerms(p => p.includes(perm) ? p.filter(x => x !== perm) : [...p, perm])} />
+                      <span>{perm}</span>
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <div className="button-row" style={{ justifyContent: "flex-end", marginTop: 6 }}>
+                <button type="button" className="secondary-button" onClick={() => setShowCreate(false)}>Cancel</button>
+                <button className="primary-button" type="submit" disabled={busy}>Register agent identity</button>
+              </div>
+            </form>
           </div>
-          <label htmlFor="ag-desc">Description</label>
-          <input id="ag-desc" maxLength={240} value={description} onChange={e => setDescription(e.target.value)} placeholder="Describe what missions this agent specializes in" />
-          <div>
-            <label htmlFor="ag-accent">Accent lighting color</label>
-            <div className="swatch-row">
-              {Object.values(AGENT_ACCENTS).slice(0, 6).map(hex => (
-                <button
-                  key={hex}
-                  type="button"
-                  aria-label={`Select accent ${hex}`}
-                  className={`swatch ${accentColor === hex ? "swatch-active" : ""}`}
-                  style={{ background: hex }}
-                  onClick={() => setAccentColor(hex)}
-                />
-              ))}
-            </div>
-          </div>
-          <fieldset className="perm-fieldset">
-            <legend>Capabilities</legend>
-            <div className="chip-checks">
-              {ALL_CAPABILITIES.map(cap => (
-                <label key={cap} className="inline-check">
-                  <input type="checkbox" checked={caps.includes(cap)} onChange={() => setCaps(p => p.includes(cap) ? p.filter(x => x !== cap) : [...p, cap])} />
-                  <span>{cap}</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <fieldset className="perm-fieldset">
-            <legend>Permissions (read-only boundaries)</legend>
-            <div className="chip-checks">
-              {ALL_PERMISSIONS.map(perm => (
-                <label key={perm} className="inline-check">
-                  <input type="checkbox" checked={perms.includes(perm)} onChange={() => setPerms(p => p.includes(perm) ? p.filter(x => x !== perm) : [...p, perm])} />
-                  <span>{perm}</span>
-                </label>
-              ))}
-            </div>
-          </fieldset>
-          <div className="button-row" style={{ marginTop: 10 }}>
-            <div className="avatar-preview-inline">
-              <AgentAvatar identity={name || "custom"} name={name || "Preview"} capabilities={caps} accentColor={accentColor} size="md" state="idle" />
-            </div>
-            <button className="primary-button" type="submit" disabled={busy}>Register agent identity</button>
-          </div>
-        </form>
+        </div>
       )}
 
       <div className="filter-bar">
@@ -221,7 +240,7 @@ export function AgentNetworkPanel({
                 <p style={{ color: agent.accentColor ?? undefined }}>{agent.roleTitle ?? agent.ownerLabel}</p>
                 <small className="muted">{agent.ownerLabel}{agent.isCustom ? " · Custom" : ""}</small>
               </div>
-              <span className={agent.enabled ? "success" : "muted"}>
+              <span className={agent.enabled ? "status-pill status-connected" : "status-pill status-disconnected"}>
                 {agent.enabled ? "Enabled" : "Disabled"}
               </span>
             </div>

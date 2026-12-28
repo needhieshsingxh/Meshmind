@@ -45,10 +45,29 @@ const REQUEST_TIMEOUT_MS = 8_000;
  * - Zero redirects (all 3xx rejected)
  * - Hard response byte cap and timeout
  */
-export function createPinnedFetch(pinnedIp: string, allowedOrigin: string, bearerToken?: string): typeof fetch {
+export function createPinnedFetch(
+  pinnedIp: string,
+  allowedOrigin: string,
+  bearerToken?: string,
+  options?: { allowSafeQuery?: boolean },
+): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-    const target = publicEndpoint(rawUrl);
+    let target: URL | null = null;
+    if (options?.allowSafeQuery) {
+      try {
+        const candidate = new URL(rawUrl);
+        if (candidate.protocol !== "https:" || candidate.username || candidate.password || candidate.hash || candidate.port) {
+          throw new Error("unsafe");
+        }
+        const baseCheck = publicEndpoint(candidate.origin + candidate.pathname);
+        if (baseCheck && candidate.origin === allowedOrigin) target = candidate;
+      } catch {
+        target = null;
+      }
+    } else {
+      target = publicEndpoint(rawUrl);
+    }
     if (!target || target.origin !== allowedOrigin) {
       throw new ApiError(400, "invalid_public_https_endpoint");
     }

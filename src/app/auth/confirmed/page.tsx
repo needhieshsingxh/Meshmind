@@ -2,11 +2,13 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
+import { Eye, EyeOff } from "lucide-react";
 import { Brand } from "@/components/brand";
 
 export default function Confirmed() {
   const [recoveryToken, setRecoveryToken] = useState<string | null>(null);
   const [password, setPassword] = useState("");
+  const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState("");
@@ -14,10 +16,16 @@ export default function Confirmed() {
   useEffect(() => {
     const hash = window.location.hash.startsWith("#") ? window.location.hash.slice(1) : "";
     const params = new URLSearchParams(hash);
-    const type = params.get("type");
+    const search = new URLSearchParams(window.location.search);
+    const type = params.get("type") ?? search.get("type");
     const token = params.get("access_token");
+    const errDesc = params.get("error_description") ?? search.get("error_description");
     if (window.location.hash) {
       window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    }
+    if (errDesc) {
+      const f = requestAnimationFrame(() => setError(errDesc.slice(0, 180)));
+      return () => cancelAnimationFrame(f);
     }
     if (type === "recovery" && token && token.length >= 20) {
       const frame = requestAnimationFrame(() => setRecoveryToken(token));
@@ -58,7 +66,22 @@ export default function Confirmed() {
             <p className="intro">Choose a strong password of at least 12 characters. The recovery token is cleared from your browser URL immediately.</p>
             <form onSubmit={handleReset}>
               <label htmlFor="new-recovery-pw">New password</label>
-              <input id="new-recovery-pw" type="password" required minLength={12} maxLength={128} value={password} onChange={e => setPassword(e.target.value)} autoComplete="new-password" />
+              <div className="pw-wrap">
+                <input
+                  id="new-recovery-pw"
+                  type={visible ? "text" : "password"}
+                  required
+                  minLength={12}
+                  maxLength={128}
+                  value={password}
+                  onChange={e => setPassword(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder="At least 12 characters"
+                />
+                <button type="button" className="pw-toggle" aria-label={visible ? "Hide password" : "Show password"} onClick={() => setVisible(v => !v)}>
+                  {visible ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
+              </div>
               <button className="primary-button" type="submit" disabled={busy}>{busy ? "Updating…" : "Update password"}</button>
             </form>
             {error && <p className="workspace-error" role="alert">{error}</p>}
@@ -72,7 +95,8 @@ export default function Confirmed() {
         ) : (
           <>
             <h1>Continue to sign in.</h1>
-            <p className="intro">If your verification link was accepted, sign in with your email and password to open your private workspace. If it expired, request a new verification email from the sign-in screen.</p>
+            <p className="intro">If your verification link was accepted, sign in with your email and password to open your private workspace. If it expired, request a new verification or recovery email from the sign-in screen.</p>
+            {error && <p className="workspace-error" role="alert">{error}</p>}
             <Link className="primary-button" href="/workspace?entry=login">Sign in</Link>
           </>
         )}

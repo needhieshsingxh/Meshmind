@@ -49,7 +49,7 @@ export function CinematicPreview({ steps }: { steps: [WalkthroughStep, Walkthrou
   const motion = motionAllowed && visible && documentVisible;
   useEffect(() => {
     if (!motion) return;
-    const timer = setTimeout(() => setSelected(index => (index + 1) % steps.length), 3200);
+    const timer = setTimeout(() => setSelected(index => (index + 1) % steps.length), 2100);
     return () => clearTimeout(timer);
   }, [motion, selected, interaction, steps.length]);
 

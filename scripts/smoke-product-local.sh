@@ -17,6 +17,10 @@ export DEMO_ACCESS_CODE='local-test-demo-access-123456'
 export AGENT_KEY_SECRET="$(node -e 'console.log(require("node:crypto").randomBytes(32).toString("base64url"))')"
 export SUPABASE_AUTH_URL='https://abcdefghijklmnopqrst.supabase.co'
 export SUPABASE_AUTH_PUBLISHABLE_KEY='sb_publishable_test_only_1234567890123456'
+export SUPABASE_AUTH_SECRET_KEY=''
+export GOOGLE_OAUTH_CLIENT_ID=''
+export GOOGLE_OAUTH_CLIENT_SECRET=''
+export GOOGLE_OAUTH_REDIRECT_URI=''
 export GROQ_API_KEY='test-only-groq-key'
 export GROQ_VOICE_ENABLED=true
 export GROQ_LIVE_ENABLED=false
@@ -41,6 +45,7 @@ npm run test:backend
 npm run test:integrations
 node --import tsx scripts/smoke-product.ts
 node --import tsx scripts/smoke-general.ts
+node --import tsx scripts/smoke-connectors.ts
 kill "$APPPID" 2>/dev/null || true
 wait "$APPPID" 2>/dev/null || true
 APPPID=''

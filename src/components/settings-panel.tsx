@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import { CheckCircle2, KeyRound, ShieldAlert, Trash2, Zap } from "lucide-react";
+import { CheckCircle2, Eye, EyeOff, KeyRound, Trash2, Zap } from "lucide-react";
 import { PreferenceControls, usePreferences } from "./preferences";
 
 type ProviderStatus = {
@@ -18,20 +18,18 @@ type ProviderStatus = {
 export function SettingsPanel({
   demoMode,
   onProviderChanged,
-  onAccountDeleted,
 }: {
   demoMode: boolean;
   onProviderChanged?: () => void;
-  onAccountDeleted?: () => void;
 }) {
   const { t, theme, setTheme } = usePreferences();
   const [status, setStatus] = useState<ProviderStatus | null>(null);
   const [apiKey, setApiKey] = useState("");
+  const [keyVisible, setKeyVisible] = useState(false);
   const [model, setModel] = useState("openai/gpt-oss-20b");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
-  const [deleteConfirm, setDeleteConfirm] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -140,26 +138,6 @@ export function SettingsPanel({
     }
   }
 
-  async function handleDeleteWorkspace() {
-    if (deleteConfirm !== "DELETE") return;
-    if (!window.confirm("Permanently delete ALL missions, agents, connections, saved templates, and encrypted keys in this workspace? This cannot be undone.")) return;
-    setBusy(true);
-    setError("");
-    try {
-      const res = await fetch("/api/account/delete", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirm: "DELETE" }),
-      });
-      if (!res.ok) throw new Error("Account data deletion failed.");
-      onAccountDeleted?.();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Deletion failed.");
-    } finally {
-      setBusy(false);
-    }
-  }
-
   return (
     <section className="customer-panel">
       <h2>{t("Settings & AI Provider", "सेटिंग्स और AI प्रदाता")}</h2>
@@ -175,7 +153,7 @@ export function SettingsPanel({
 
       <div className="panel-card settings-card">
         <div className="connection-item-head">
-          <h3><KeyRound size={17} /> Groq API Key & Model</h3>
+          <h3 style={{ display: "flex", alignItems: "center", gap: 8, margin: 0 }}><KeyRound size={17} /> Groq API Key & Model</h3>
           <span className={status?.configured ? "success" : "muted"}>
             {status?.source === "account"
               ? `Saved (${status.maskedKey})`
@@ -199,16 +177,21 @@ export function SettingsPanel({
           </select>
 
           <label htmlFor="groq-key">{status?.source === "account" ? "Replace Groq API key" : "Enter your Groq API key"}</label>
-          <input
-            id="groq-key"
-            type="password"
-            autoComplete="off"
-            value={apiKey}
-            onChange={e => setApiKey(e.target.value)}
-            placeholder="gsk_…"
-            minLength={16}
-            maxLength={256}
-          />
+          <div className="pw-wrap">
+            <input
+              id="groq-key"
+              type={keyVisible ? "text" : "password"}
+              autoComplete="off"
+              value={apiKey}
+              onChange={e => setApiKey(e.target.value)}
+              placeholder="gsk_…"
+              minLength={16}
+              maxLength={256}
+            />
+            <button type="button" className="pw-toggle" aria-label={keyVisible ? "Hide API key" : "Show API key"} onClick={() => setKeyVisible(v => !v)}>
+              {keyVisible ? <EyeOff size={16} /> : <Eye size={16} />}
+            </button>
+          </div>
           <div className="button-row">
             <button className="primary-button" type="submit" disabled={busy || apiKey.trim().length < 16}>
               Save encrypted key
@@ -263,31 +246,9 @@ export function SettingsPanel({
       </details>
 
       {!demoMode && (
-        <div className="panel-card danger-zone">
-          <h3><ShieldAlert size={17} /> Delete workspace data</h3>
-          <p className="muted">
-            Permanently remove all missions, action logs, custom agents, saved templates, connections, and encrypted API keys for this workspace.
-            Type <code>DELETE</code> to confirm. Your Supabase Auth email account itself can be deleted by the project administrator if requested.
-          </p>
-          <div className="button-row">
-            <input
-              aria-label="Type DELETE to confirm workspace deletion"
-              value={deleteConfirm}
-              onChange={e => setDeleteConfirm(e.target.value)}
-              placeholder="DELETE"
-              maxLength={10}
-              className="delete-input"
-            />
-            <button
-              type="button"
-              className="secondary-button stop-button"
-              disabled={busy || deleteConfirm !== "DELETE"}
-              onClick={() => void handleDeleteWorkspace()}
-            >
-              Delete all workspace data
-            </button>
-          </div>
-        </div>
+        <p className="muted" style={{ fontSize: 12, marginTop: 14 }}>
+          Looking to update your name, email, password, avatar, or delete your account? Open <strong>Profile</strong> from the header bar.
+        </p>
       )}
     </section>
   );

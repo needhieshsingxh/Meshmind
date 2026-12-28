@@ -44,6 +44,7 @@ model DemoSession {
   providerKey         UserProviderKey?
   savedMissions       SavedMission[]
   oauthStates         OAuthState[]
+  apiKeys             ApiKey[]
 
   @@index([expiresAt])
   @@schema("meshmind")
@@ -55,6 +56,7 @@ model DemoAccount {
   kind               String      @default("demo") @db.VarChar(12)
   fullName           String?     @db.VarChar(100)
   email              String?     @db.VarChar(254)
+  emailVerifiedAt    DateTime?   @db.Timestamptz(3)
   avatarData         String?
   profileCompletedAt DateTime?   @db.Timestamptz(3)
   sessionId          String      @unique @db.Uuid
@@ -78,6 +80,22 @@ model OAuthState {
   @@schema("meshmind")
 }
 
+model ApiKey {
+  id         String      @id @default(uuid()) @db.Uuid
+  sessionId  String      @db.Uuid
+  name       String      @db.VarChar(80)
+  keyPrefix  String      @db.VarChar(20)
+  keyHash    String      @unique @db.Char(64)
+  scopes     String[]
+  lastUsedAt DateTime?   @db.Timestamptz(3)
+  revokedAt  DateTime?   @db.Timestamptz(3)
+  createdAt  DateTime    @default(now()) @db.Timestamptz(3)
+  session    DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt])
+  @@schema("meshmind")
+}
+
 model IntegrationEvent {
   id        String      @id @default(uuid()) @db.Uuid
   sessionId String      @db.Uuid
@@ -96,6 +114,7 @@ model Connection {
   name                  String               @db.VarChar(80)
   description           String               @default("") @db.VarChar(240)
   kind                  String               @db.VarChar(8)
+  provider              String               @default("custom_rest") @db.VarChar(24)
   url                   String               @db.VarChar(700)
   authType              String               @default("bearer") @db.VarChar(20)
   authHeaderName        String?              @db.VarChar(64)
@@ -103,9 +122,12 @@ model Connection {
   hasToken              Boolean              @default(false)
   encryptedHeaders      String?
   hasHeaders            Boolean              @default(false)
+  queryParams           Json?
+  selectedResources     Json?
   permissions           String[]
   enabled               Boolean              @default(true)
   authorizedForMissions Boolean              @default(false)
+  status                String               @default("disconnected") @db.VarChar(24)
   lastTestedAt          DateTime?            @db.Timestamptz(3)
   lastStatus            String?              @db.VarChar(40)
   metadata              Json?

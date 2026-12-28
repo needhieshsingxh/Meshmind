@@ -19,6 +19,7 @@ export async function GET(request: NextRequest) {
     const profile = session?.account ? {
       fullName: session.account.fullName,
       email: session.account.email,
+      emailVerifiedAt: session.account.emailVerifiedAt?.toISOString() ?? null,
       avatarData: session.account.avatarData,
       handle: session.account.handle,
       kind: session.account.kind as "demo" | "product",

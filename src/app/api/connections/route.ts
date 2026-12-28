@@ -3,9 +3,10 @@ import { apiFailure, enforceOrigin, json, readJson } from "@/server/http";
 import { requireSession } from "@/server/sessions";
 import { ApiError } from "@/server/config";
 import {
+  connectorOAuthStatus,
   createConnection,
   createConnectionSchema,
-  googleDriveOAuthStatus,
+  getConnectorCatalog,
   listConnectionActivity,
   listConnections,
 } from "@/server/connections";
@@ -22,7 +23,8 @@ export async function GET(request: NextRequest) {
     return json({
       connections,
       activity,
-      oauth: [googleDriveOAuthStatus()],
+      oauth: connectorOAuthStatus(),
+      catalog: getConnectorCatalog(),
     });
   } catch (error) {
     return apiFailure(error);

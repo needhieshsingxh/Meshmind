@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { z } from "zod";
 import { apiFailure, enforceOrigin, json, readJson } from "@/server/http";
-import { requireSession } from "@/server/sessions";
+import { requireApiOrSession, requireSession } from "@/server/sessions";
 import { createAgentInputSchema, createCustomAgent, listAgents, provisionOrbitAgent } from "@/server/runs";
 import { ApiError } from "@/server/config";
 
@@ -9,8 +9,8 @@ export const runtime = "nodejs";
 
 export async function GET(request: NextRequest) {
   try {
-    const { id } = await requireSession(request);
-    return json({ agents: await listAgents(id) });
+    const { sessionId } = await requireApiOrSession(request, "agents:read");
+    return json({ agents: await listAgents(sessionId) });
   } catch (error) {
     return apiFailure(error);
   }

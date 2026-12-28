@@ -1,6 +1,6 @@
 import type { NextRequest } from "next/server";
 import { apiFailure, enforceOrigin, json, readJson } from "@/server/http";
-import { requireSession } from "@/server/sessions";
+import { requireApiOrSession, requireSession } from "@/server/sessions";
 import { createRun, listRuns } from "@/server/runs";
 import { resolveEffectiveGroq } from "@/server/provider-keys";
 import { missionInputSchema } from "@/domain/mission";
@@ -10,10 +10,10 @@ export const runtime = "nodejs";
 
 export async function GET(request: NextRequest) {
   try {
-    const { id } = await requireSession(request);
-    const groq = await resolveEffectiveGroq(id);
+    const { sessionId } = await requireApiOrSession(request, "missions:read");
+    const groq = await resolveEffectiveGroq(sessionId);
     return json({
-      runs: await listRuns(id),
+      runs: await listRuns(sessionId),
       live: { enabled: !!groq, model: groq?.model ?? null, source: groq?.source ?? "none" },
     });
   } catch (error) {

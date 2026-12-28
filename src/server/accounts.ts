@@ -18,7 +18,7 @@ async function provider(
   config: Pick<Settings, "url" | "publishable">,
   path: string,
   key: string,
-  method: "POST" | "PUT" | "DELETE",
+  method: "GET" | "POST" | "PUT" | "DELETE",
   body?: object,
   bearer?: string,
 ) {
@@ -176,6 +176,7 @@ export async function productAccountSession(input: z.infer<typeof productAccount
   }
 
   const authUserId = parsed.data.user.id;
+  const verifiedAt = new Date(parsed.data.user.email_confirmed_at);
   const metaName = typeof parsed.data.user.user_metadata?.full_name === "string"
     ? parsed.data.user.user_metadata.full_name.trim().slice(0, 100)
     : null;
@@ -187,7 +188,7 @@ export async function productAccountSession(input: z.infer<typeof productAccount
 
   if (!account) {
     try {
-      return { pending: false as const, ...await createProductWorkspace(authUserId, { fullName: metaName || null, email: input.email }) };
+      return { pending: false as const, ...await createProductWorkspace(authUserId, { fullName: metaName || null, email: input.email, emailVerifiedAt: verifiedAt }) };
     } catch (error) {
       account = await db().demoAccount.findUnique({
         where: { authUserId },
@@ -206,6 +207,7 @@ export async function productAccountSession(input: z.infer<typeof productAccount
       where: { authUserId },
       data: {
         email: input.email,
+        emailVerifiedAt: verifiedAt,
         ...(!account!.fullName && metaName ? { fullName: metaName, profileCompletedAt: new Date() } : {}),
       },
     });
@@ -214,7 +216,7 @@ export async function productAccountSession(input: z.infer<typeof productAccount
 }
 
 export async function getProfileDto(sessionId: string) {
-  const account = await db().demoAccount.findUnique({
+  let account = await db().demoAccount.findUnique({
     where: { sessionId },
     select: {
       authUserId: true,
@@ -222,17 +224,65 @@ export async function getProfileDto(sessionId: string) {
       kind: true,
       fullName: true,
       email: true,
+      emailVerifiedAt: true,
       avatarData: true,
       profileCompletedAt: true,
       createdAt: true,
     },
   });
   if (!account) return null;
+
+  // When server-side Supabase Auth secret key is configured, always sync the live verified email.
+  const config = productAuthSettings(process.env);
+  const adminSecret = productAdminSecret(process.env);
+  if (account.kind === "product" && config && adminSecret) {
+    try {
+      const liveUser = z.object({
+        email: z.email().optional(),
+        email_confirmed_at: z.string().nullable().optional(),
+        user_metadata: z.record(z.string(), z.unknown()).optional(),
+      }).safeParse(await provider(config, `admin/users/${account.authUserId}`, adminSecret, "GET"));
+      if (liveUser.success && liveUser.data.email) {
+        const nextEmail = liveUser.data.email.toLowerCase();
+        const nextVerified = liveUser.data.email_confirmed_at && Number.isFinite(Date.parse(liveUser.data.email_confirmed_at))
+          ? new Date(liveUser.data.email_confirmed_at)
+          : account.emailVerifiedAt;
+        const metaName = typeof liveUser.data.user_metadata?.full_name === "string"
+          ? liveUser.data.user_metadata.full_name.trim().slice(0, 100)
+          : null;
+        if (nextEmail !== account.email || (!account.emailVerifiedAt && nextVerified) || (!account.fullName && metaName)) {
+          account = await db().demoAccount.update({
+            where: { sessionId },
+            data: {
+              email: nextEmail,
+              ...(nextVerified ? { emailVerifiedAt: nextVerified } : {}),
+              ...(!account.fullName && metaName ? { fullName: metaName, profileCompletedAt: new Date() } : {}),
+            },
+            select: {
+              authUserId: true,
+              handle: true,
+              kind: true,
+              fullName: true,
+              email: true,
+              emailVerifiedAt: true,
+              avatarData: true,
+              profileCompletedAt: true,
+              createdAt: true,
+            },
+          });
+        }
+      }
+    } catch {
+      /* fall back gracefully to cached verified email without failing profile view */
+    }
+  }
+
   return {
     handle: account.handle,
     kind: account.kind as "demo" | "product",
     fullName: account.fullName,
     email: account.email,
+    emailVerifiedAt: account.emailVerifiedAt?.toISOString() ?? null,
     avatarData: account.avatarData,
     profileCompletedAt: account.profileCompletedAt?.toISOString() ?? null,
     createdAt: account.createdAt.toISOString(),

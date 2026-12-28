@@ -948,25 +948,37 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
         );
       };
 
-      // Connection-only or hybrid missions genuinely fetch all explicitly authorized sources BEFORE computing & verifying!
-      for (const connId of lease.input.connectionIds) {
+      // Parallel fetch of all explicitly authorized independent sources BEFORE computing & verifying!
+      if (lease.input.connectionIds.length > 0) {
         if (await isCancelled()) {
           await finishLiveGeneral(sessionId, runId, lease, null, fetchedSnapshots, null, "cancelled");
           return getRun(sessionId, runId);
         }
-        try {
-          const res = await executeAuthorizedConnectionRead(sessionId, connId, lease.input.connectionIds);
-          const snap: MissionDocument = {
-            id: `conn-${connId}`,
-            name: res.sourceName.slice(0, 120),
-            kind: "txt",
-            byteSize: new TextEncoder().encode(res.text).byteLength,
-            text: res.text.slice(0, 32_000),
-            sourceLabel: `connection-snapshot:${createHash("sha256").update(res.text).digest("hex").slice(0, 16)}`,
-          };
-          fetchedSnapshots.push(snap);
-          docs.push(snap);
-        } catch {
+        const results = await Promise.allSettled(
+          lease.input.connectionIds.map(async connId => {
+            const res = await executeAuthorizedConnectionRead(sessionId, connId, lease.input.connectionIds);
+            return { connId, res };
+          }),
+        );
+        let failedAny = false;
+        for (const r of results) {
+          if (r.status === "fulfilled") {
+            const { connId, res } = r.value;
+            const snap: MissionDocument = {
+              id: `conn-${connId}`,
+              name: res.sourceName.slice(0, 120),
+              kind: "txt",
+              byteSize: new TextEncoder().encode(res.text).byteLength,
+              text: res.text.slice(0, 32_000),
+              sourceLabel: `connection-snapshot:${createHash("sha256").update(res.text).digest("hex").slice(0, 16)}`,
+            };
+            fetchedSnapshots.push(snap);
+            docs.push(snap);
+          } else {
+            failedAny = true;
+          }
+        }
+        if (failedAny) {
           await finishLiveGeneral(sessionId, runId, lease, null, fetchedSnapshots, null, "connection_read_failed");
           return getRun(sessionId, runId);
         }

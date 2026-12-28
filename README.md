@@ -44,6 +44,7 @@ Apply tracked SQL migrations in `supabase/migrations/` **once in order** on a ne
 5. `20261228032726_meshmind_customer_workspace.sql`
 6. `20261228103000_meshmind_general_missions.sql` *(additive migration for general missions, custom agents, connections, encrypted provider keys, saved missions, and Q&A)*
 7. `20261228120000_meshmind_profiles_connections_v2.sql` *(additive migration for user profiles, avatars, REST auth types/encrypted headers, and `OAuthState` PKCE table)*
+8. `20261228133000_meshmind_connectors_apikeys_v3.sql` *(additive migration for `emailVerifiedAt`, extensible connector catalog fields `provider`/`queryParams`/`selectedResources`/`status`, expanded `OAuthState` providers, and scoped `ApiKey` table)*
 
 ## Verification Commands
 ```bash

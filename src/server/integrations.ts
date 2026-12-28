@@ -10,7 +10,7 @@ export const integrationStatus=()=>({api:!!endpointSettings(process.env,"API"),m
 export async function reserveConnection(sessionId:string){
   const windowAt=new Date(Math.floor(Date.now()/3600000)*3600000);
   await db().$transaction(async tx=>{
-    for(const [scope,max] of [["remote-integrations",12],["connect-"+sessionId,4]] as const){
+    for(const [scope,max] of [["remote-integrations",120],["connect-"+sessionId,40]] as const){
       const rows=await tx.$queryRaw<{counter:number}[]>`INSERT INTO "meshmind"."QuotaWindow" ("scope","windowAt","counter") VALUES (${scope},${windowAt},1) ON CONFLICT ("scope","windowAt") DO UPDATE SET "counter"="QuotaWindow"."counter"+1 WHERE "QuotaWindow"."counter"<${max} RETURNING "counter"`;
       if(!rows.length)throw new ApiError(429,"connector_quota_reached");
     }

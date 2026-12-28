@@ -234,6 +234,18 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
   const isRunPaused = !!run?.pausedAt || paused;
 
   useEffect(() => {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }, [tab]);
+
+  useEffect(() => {
+    if (session === "active" && window.location.search.includes("entry=")) {
+      const nextUrl = new URL(window.location.href);
+      nextUrl.searchParams.delete("entry");
+      window.history.replaceState(null, "", nextUrl.pathname + nextUrl.search);
+    }
+  }, [session]);
+
+  useEffect(() => {
     if (!runId || version === undefined || !state || !active(state) || isRunPaused || approvalPending || stopping || session !== "active") return;
     const controller = new AbortController();
     const timer = setTimeout(async () => {
@@ -657,7 +669,7 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                       autoComplete={entry === "signup" ? "new-password" : "current-password"}
                       value={password}
                       onChange={e => setPassword(e.target.value)}
-                      placeholder="At least 12 characters"
+                      placeholder={entry === "signup" ? "At least 12 characters" : "Enter your password"}
                     />
                     <button className="icon-button" type="button" aria-label={passwordVisible ? "Hide password" : "Show password"} onClick={() => setPasswordVisible(v => !v)}>
                       {passwordVisible ? <EyeOff size={18} /> : <Eye size={18} />}
@@ -1193,15 +1205,6 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                 <SettingsPanel
                   demoMode={demoMode}
                   onProviderChanged={() => void refreshLists()}
-                  onAccountDeleted={() => {
-                    setSession("guest");
-                    setSessionKind(null);
-                    setRun(null);
-                    setAgents([]);
-                    setHistory([]);
-                    setConnections([]);
-                    setNotice("Your workspace data was deleted.");
-                  }}
                 />
               )}
             </div>

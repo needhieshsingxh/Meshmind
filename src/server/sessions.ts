@@ -5,6 +5,7 @@ import { db } from "./db";
 import { ApiError, requireBackendConfig } from "./config";
 import { SESSION_COOKIE } from "./http";
 import { constantTimeCode, encryptKey, newToken, tokenHash } from "@/domain/session-security";
+import { verifyInboundApiKey, type ApiKeyScope } from "./api-keys";
 import { agentFixture } from "@/fixtures/agents";
 import type { Prisma } from "../generated/prisma/client";
 
@@ -28,6 +29,7 @@ export async function currentSession(request: NextRequest) {
           handle: true,
           fullName: true,
           email: true,
+          emailVerifiedAt: true,
           avatarData: true,
           profileCompletedAt: true,
           createdAt: true,
@@ -54,6 +56,16 @@ export async function requireSession(request: NextRequest) {
   return session;
 }
 
+export async function requireApiOrSession(
+  request: NextRequest,
+  scope: ApiKeyScope,
+): Promise<{ sessionId: string; viaApiKey: boolean }> {
+  const apiKeyMatch = await verifyInboundApiKey(request.headers.get("authorization"), scope);
+  if (apiKeyMatch) return { sessionId: apiKeyMatch.sessionId, viaApiKey: true };
+  const session = await requireSession(request);
+  return { sessionId: session.id, viaApiKey: false };
+}
+
 // Mutating transactions lock the session row before run rows. Logout/expiry can therefore
 // invalidate a session before new side effects, without relying on a client-supplied owner.
 export async function lockActiveSession(tx: Prisma.TransactionClient, sessionId: string) {
@@ -61,7 +73,7 @@ export async function lockActiveSession(tx: Prisma.TransactionClient, sessionId:
   if (rows.length !== 1) throw new ApiError(401, "session_expired");
 }
 
-type AccountMapping = { authUserId: string; handle: string; kind?: "demo" | "product"; fullName?: string | null; email?: string | null };
+type AccountMapping = { authUserId: string; handle: string; kind?: "demo" | "product"; fullName?: string | null; email?: string | null; emailVerifiedAt?: Date | null };
 
 export async function createGuest(accessCode: string, account?: AccountMapping) {
   const config = requireBackendConfig();
@@ -72,13 +84,14 @@ export async function createGuest(accessCode: string, account?: AccountMapping) 
 }
 
 // Only called after a successful verified provider password grant.
-export function createProductWorkspace(authUserId: string, profile?: { fullName?: string | null; email?: string | null }) {
+export function createProductWorkspace(authUserId: string, profile?: { fullName?: string | null; email?: string | null; emailVerifiedAt?: Date | null }) {
   return createScopedSession({
     authUserId,
     handle: "p-" + authUserId.replaceAll("-", "").slice(0, 22),
     kind: "product",
     fullName: profile?.fullName ?? null,
     email: profile?.email ?? null,
+    emailVerifiedAt: profile?.emailVerifiedAt ?? null,
   });
 }
 
@@ -138,6 +151,7 @@ async function createScopedSession(account?: AccountMapping) {
           kind: account.kind ?? "demo",
           fullName: account.fullName ?? null,
           email: account.email ?? null,
+          emailVerifiedAt: account.emailVerifiedAt ?? null,
           profileCompletedAt: account.fullName ? new Date() : null,
           sessionId: id,
         },
