@@ -31,7 +31,7 @@ export default function PrivacyPage() {
 
         <section>
           <h2>4. AI Providers & Live Research Processing</h2>
-          <p>Depending on routing and availability in Free-Only Mode, sanitized prompts and necessary context may be processed by Groq, Cerebras, Google Gemini, OpenRouter (free-tier endpoints only), or Hugging Face Inference Providers, and web research queries by Tavily when enabled. Raw platform keys and your personal connector tokens are never included in prompts.</p>
+          <p>Depending on routing and availability in Free-Only Mode, sanitized prompts and necessary context may be processed by Groq, Cerebras, Google Gemini, NVIDIA NIM, Cloudflare Workers AI, or OpenRouter (free-tier endpoints only), and web research queries by Tavily when enabled. Voice dictation uses Groq Whisper independently. Raw platform keys and your personal connector tokens are never included in prompts.</p>
         </section>
 
         <section>

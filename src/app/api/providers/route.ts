@@ -90,12 +90,17 @@ export async function POST(request: NextRequest) {
 
     // test
     const resolved = parsed.data.apiKey
-      ? { apiKey: parsed.data.apiKey, model: parsed.data.selectedModel ?? null }
+      ? { apiKey: parsed.data.apiKey, accountId: null as string | null, model: parsed.data.selectedModel ?? null }
       : await resolveCredential(sessionId, parsed.data.provider);
     if (!resolved) {
       return json({ ok: false, status: 404, detail: "No credential configured for this provider." });
     }
-    const result = await testProviderCredential(parsed.data.provider, resolved.apiKey, parsed.data.selectedModel ?? resolved.model);
+    const result = await testProviderCredential(
+      parsed.data.provider,
+      resolved.apiKey,
+      parsed.data.selectedModel ?? resolved.model,
+      resolved.accountId,
+    );
     await db().providerCredential.updateMany({
       where: { sessionId, provider: parsed.data.provider },
       data: { lastTestedAt: new Date(), lastStatus: result.ok ? "connected" : `http_${result.status || "err"}` },

@@ -7,6 +7,7 @@ import {
   AI_PROVIDER_ORDER,
   isAiProviderId,
   isAllowedInFreeOnlyMode,
+  resolveProviderBaseUrl,
   type AiProviderId,
   type CredentialProviderId,
 } from "@/domain/ai-providers";
@@ -42,17 +43,26 @@ export type RouterCompletionResult =
       fallbacks: FallbackEvent[];
     };
 
-function envKeyFor(provider: CredentialProviderId): string | null {
-  if (provider === "tavily") return process.env.TAVILY_API_KEY?.trim() || null;
+function envKeyFor(provider: CredentialProviderId): { apiKey: string; accountId?: string } | null {
+  if (provider === "tavily") {
+    const k = process.env.TAVILY_API_KEY?.trim();
+    return k ? { apiKey: k } : null;
+  }
   const spec = AI_PROVIDERS[provider];
   const val = process.env[spec.envKey]?.trim();
-  return val || null;
+  if (!val) return null;
+  if (provider === "cloudflare") {
+    const accountId = process.env.CLOUDFLARE_ACCOUNT_ID?.trim();
+    if (!accountId) return null;
+    return { apiKey: val, accountId };
+  }
+  return { apiKey: val };
 }
 
 export async function resolveCredential(
   sessionId: string | null,
   provider: CredentialProviderId,
-): Promise<{ apiKey: string; model: string | null; source: "user" | "platform" } | null> {
+): Promise<{ apiKey: string; accountId?: string | null; model: string | null; source: "user" | "platform" } | null> {
   if (sessionId) {
     try {
       const row = await db().providerCredential.findUnique({
@@ -62,6 +72,24 @@ export async function resolveCredential(
       if (row) {
         const keySecret = requireBackendConfig().keySecret;
         const apiKey = decryptKey(row.encryptedKey, `cred:${sessionId}:${provider}`, keySecret);
+        // Optional BYOK Cloudflare format: "<accountId>:<token>" or fall back to platform CLOUDFLARE_ACCOUNT_ID.
+        if (provider === "cloudflare") {
+          const split = apiKey.indexOf(":");
+          if (split > 15 && /^[a-f0-9]+$/i.test(apiKey.slice(0, split))) {
+            return {
+              apiKey: apiKey.slice(split + 1),
+              accountId: apiKey.slice(0, split),
+              model: row.selectedModel,
+              source: "user",
+            };
+          }
+          return {
+            apiKey,
+            accountId: process.env.CLOUDFLARE_ACCOUNT_ID?.trim() || null,
+            model: row.selectedModel,
+            source: "user",
+          };
+        }
         return { apiKey, model: row.selectedModel, source: "user" };
       }
       // Preserve legacy Groq UserProviderKey fallback cleanly!
@@ -83,10 +111,11 @@ export async function resolveCredential(
       // Fall through to platform env key safely (never expose secret).
     }
   }
-  const envKey = envKeyFor(provider);
-  if (!envKey) return null;
+  const env = envKeyFor(provider);
+  if (!env) return null;
   return {
-    apiKey: envKey,
+    apiKey: env.apiKey,
+    accountId: env.accountId ?? null,
     model: provider === "tavily" ? null : AI_PROVIDERS[provider].defaultModel,
     source: "platform",
   };
@@ -137,6 +166,7 @@ export async function testProviderCredential(
   provider: CredentialProviderId,
   apiKey: string,
   model?: string | null,
+  accountId?: string | null,
 ): Promise<{ ok: boolean; status: number; model: string | null; detail: string }> {
   const t0 = Date.now();
   try {
@@ -150,13 +180,26 @@ export async function testProviderCredential(
       if (r.ok) return { ok: true, status: r.status, model: null, detail: `Connected (${Date.now() - t0}ms)` };
       return { ok: false, status: r.status, model: null, detail: r.status === 401 ? "Invalid or revoked Tavily API key" : `HTTP ${r.status}` };
     }
+    let effectiveKey = apiKey;
+    let effectiveAccountId = accountId ?? process.env.CLOUDFLARE_ACCOUNT_ID;
+    if (provider === "cloudflare") {
+      const split = apiKey.indexOf(":");
+      if (split > 15 && /^[a-f0-9]+$/i.test(apiKey.slice(0, split))) {
+        effectiveAccountId = apiKey.slice(0, split);
+        effectiveKey = apiKey.slice(split + 1);
+      }
+    }
     const spec = AI_PROVIDERS[provider];
+    const baseUrl = resolveProviderBaseUrl(provider, effectiveAccountId);
+    if (!baseUrl) {
+      return { ok: false, status: 400, model: null, detail: "CLOUDFLARE_ACCOUNT_ID is required for Cloudflare Workers AI." };
+    }
     const targetModel = model || spec.defaultModel;
-    const r = await fetch(`${spec.baseUrl}/chat/completions`, {
+    const r = await fetch(`${baseUrl}/chat/completions`, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${effectiveKey}`,
         ...(provider === "openrouter" ? { "HTTP-Referer": "https://meshmind-one.vercel.app", "X-Title": "Meshmind" } : {}),
       },
       body: JSON.stringify({
@@ -164,12 +207,16 @@ export async function testProviderCredential(
         messages: [{ role: "user", content: "Reply with OK." }],
         max_tokens: 120,
       }),
-      signal: AbortSignal.timeout(14_000),
+      signal: AbortSignal.timeout(15_000),
     });
     if (r.ok) {
       return { ok: true, status: r.status, model: targetModel, detail: `Connected to ${targetModel} (${Date.now() - t0}ms)` };
     }
-    const detail = r.status === 401 ? "Authentication rejected" : r.status === 402 ? "Free credits exhausted / payment required" : r.status === 429 ? "Rate limit reached" : `HTTP ${r.status}`;
+    const detail =
+      r.status === 401 || r.status === 403 ? "Authentication rejected"
+      : r.status === 402 ? "Free credits exhausted / payment required"
+      : r.status === 429 ? "Rate limit reached"
+      : `HTTP ${r.status}`;
     return { ok: false, status: r.status, model: targetModel, detail };
   } catch (err) {
     return { ok: false, status: 0, model: model ?? null, detail: err instanceof Error ? err.message.slice(0, 120) : "Unreachable" };
@@ -211,6 +258,7 @@ export async function chatWithFallback(params: {
   messages: ChatMessageParam[];
   preferredProvider?: string | null;
   preferredModel?: string | null;
+  requireTools?: boolean;
   freeOnlyMode?: boolean;
   maxTokens?: number;
   temperature?: number;
@@ -234,6 +282,11 @@ export async function chatWithFallback(params: {
     if (params.signal?.aborted) break;
     const cred = await resolveCredential(params.sessionId, provider);
     if (!cred) continue;
+    const baseUrl = resolveProviderBaseUrl(provider, cred.accountId);
+    if (!baseUrl) {
+      fallbacks.push({ from: provider, reason: "missing_account_id", status: 400 });
+      continue;
+    }
     sawAnyConfigured = true;
 
     const spec = AI_PROVIDERS[provider];
@@ -241,9 +294,20 @@ export async function chatWithFallback(params: {
       provider === params.preferredProvider && params.preferredModel
         ? params.preferredModel
         : cred.model || spec.defaultModel;
-    const model = freeOnly && !isAllowedInFreeOnlyMode(provider, requestedModel)
+    let selectedModel = requestedModel;
+    const knownReq = spec.models.find(m => m.id === requestedModel);
+    if (params.requireTools && knownReq && !knownReq.supportsTools) {
+      const toolModel = spec.models.find(m => m.supportsTools && (!freeOnly || m.freeTier));
+      if (!toolModel) {
+        fallbacks.push({ from: provider, reason: "tools_unsupported", status: 400 });
+        lastFrom = provider;
+        continue;
+      }
+      selectedModel = toolModel.id;
+    }
+    const model = freeOnly && !isAllowedInFreeOnlyMode(provider, selectedModel)
       ? spec.defaultModel
-      : requestedModel;
+      : selectedModel;
 
     if (freeOnly && !isAllowedInFreeOnlyMode(provider, model)) {
       fallbacks.push({ from: provider, reason: "blocked_by_free_only_mode", status: 403 });
@@ -260,7 +324,7 @@ export async function chatWithFallback(params: {
 
       let res: Response;
       try {
-        res = await fetch(`${spec.baseUrl}/chat/completions`, {
+        res = await fetch(`${baseUrl}/chat/completions`, {
           method: "POST",
           headers: {
             "Content-Type": "application/json",

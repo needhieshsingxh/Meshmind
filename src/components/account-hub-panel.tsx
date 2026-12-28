@@ -252,7 +252,7 @@ export function AccountHubPanel({
                     type="password"
                     value={keyInputs[p.id] ?? ""}
                     onChange={e => setKeyInputs(k => ({ ...k, [p.id]: e.target.value }))}
-                    placeholder="Personal API key (optional)"
+                    placeholder={p.id === "cloudflare" ? "accountId:apiToken (optional)" : "Personal API key (optional)"}
                     aria-label={`${p.name} API key`}
                   />
                   <button type="button" className="secondary-button" disabled={busy || (keyInputs[p.id] ?? "").length < 10} onClick={() => void saveKey(p.id)}>Save</button>

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
 vi.mock("server-only", () => ({}));
 import { PLATFORM_AGENTS } from "@/domain/platform-agents";
-import { AI_PROVIDERS, isAllowedInFreeOnlyMode } from "@/domain/ai-providers";
+import { AI_PROVIDERS, AI_PROVIDER_ORDER, isAllowedInFreeOnlyMode, resolveProviderBaseUrl } from "@/domain/ai-providers";
 import { chatWithFallback } from "@/server/ai-router";
 import { searchTavily } from "@/server/tavily";
 
@@ -26,31 +26,45 @@ describe("Meshmind 2.0 platform & multi-provider resilience", () => {
     }
   });
 
+  it("completely removes Hugging Face and includes NVIDIA NIM and Cloudflare Workers AI", () => {
+    expect(AI_PROVIDER_ORDER).not.toContain("huggingface");
+    expect(AI_PROVIDER_ORDER).toContain("nvidia");
+    expect(AI_PROVIDER_ORDER).toContain("cloudflare");
+    expect(resolveProviderBaseUrl("cloudflare", "0123456789abcdef0123456789abcdef")).toBe(
+      "https://api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1",
+    );
+    expect(resolveProviderBaseUrl("cloudflare", "bad-id!")).toBeNull();
+  });
+
   it("enforces Free-Only Mode by blocking non-:free OpenRouter models", () => {
     expect(isAllowedInFreeOnlyMode("openrouter", "openai/gpt-4o")).toBe(false);
     expect(isAllowedInFreeOnlyMode("openrouter", "liquid/lfm-3-1.7b:free")).toBe(true);
     expect(isAllowedInFreeOnlyMode("groq", "openai/gpt-oss-20b")).toBe(true);
     expect(isAllowedInFreeOnlyMode("cerebras", "gpt-oss-120b")).toBe(true);
     expect(isAllowedInFreeOnlyMode("gemini", "gemini-3.5-flash-lite")).toBe(true);
+    expect(isAllowedInFreeOnlyMode("nvidia", "nvidia/nemotron-3.5-lightning-30b-a3b")).toBe(true);
+    expect(isAllowedInFreeOnlyMode("cloudflare", "@cf/meta/llama-3.3-70b-instruct-fp8-fast")).toBe(true);
   });
 
-  it("automatically falls back from rate-limited Groq (429) to Cerebras (200)", async () => {
+  it("automatically falls back from rate-limited Groq (429) to NVIDIA NIM (200)", async () => {
     vi.stubEnv("GROQ_API_KEY", "test-groq-key-123456");
-    vi.stubEnv("CEREBRAS_API_KEY", "test-cerebras-key-123456");
+    vi.stubEnv("CEREBRAS_API_KEY", "");
     vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("NVIDIA_API_KEY", "nvapi-test-only-123456");
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "");
     vi.stubEnv("OPENROUTER_API_KEY", "");
-    vi.stubEnv("HUGGINGFACE_API_KEY", "");
 
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.includes("api.groq.com")) {
         return new Response(JSON.stringify({ error: { message: "rate_limit" } }), { status: 429 });
       }
-      if (url.includes("api.cerebras.ai")) {
+      if (url.includes("integrate.api.nvidia.com")) {
         return new Response(
           JSON.stringify({
-            choices: [{ message: { content: "Fallback succeeded cleanly." } }],
-            usage: { prompt_tokens: 12, completion_tokens: 5 },
+            choices: [{ message: { content: "NVIDIA fallback succeeded cleanly." } }],
+            usage: { prompt_tokens: 14, completion_tokens: 6 },
           }),
           { status: 200 },
         );
@@ -67,12 +81,36 @@ describe("Meshmind 2.0 platform & multi-provider resilience", () => {
 
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    expect(res.provider).toBe("cerebras");
-    expect(res.text).toBe("Fallback succeeded cleanly.");
+    expect(res.provider).toBe("nvidia");
+    expect(res.text).toBe("NVIDIA fallback succeeded cleanly.");
     expect(res.fallbacks.length).toBe(1);
     expect(res.fallbacks[0].from).toBe("groq");
     expect(res.fallbacks[0].status).toBe(429);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("routes Cloudflare Workers AI using account ID and token", async () => {
+    vi.stubEnv("GROQ_API_KEY", "");
+    vi.stubEnv("CEREBRAS_API_KEY", "");
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("NVIDIA_API_KEY", "");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.stubEnv("CLOUDFLARE_API_TOKEN", "cf-test-token-123456");
+    vi.stubEnv("CLOUDFLARE_ACCOUNT_ID", "0123456789abcdef0123456789abcdef");
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ choices: [{ message: { content: "Cloudflare OK" } }] }), { status: 200 }),
+    );
+    const res = await chatWithFallback({
+      sessionId: null,
+      preferredProvider: "cloudflare",
+      freeOnlyMode: true,
+      messages: [{ role: "user", content: "Ping" }],
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.provider).toBe("cloudflare");
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("api.cloudflare.com/client/v4/accounts/0123456789abcdef0123456789abcdef/ai/v1/chat/completions");
   });
 
   it("returns honest auth failure on Tavily HTTP 401 without fabricating citations", async () => {

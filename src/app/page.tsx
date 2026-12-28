@@ -7,11 +7,12 @@ import { AgentAvatar } from "@/components/agent-avatar";
 import { PLATFORM_AGENTS } from "@/domain/platform-agents";
 
 const providerBadges = [
-  { name: "Groq", note: "Fast free inference" },
+  { name: "Groq", note: "Fast inference & Whisper" },
   { name: "Cerebras", note: "Ultra-fast GPT-OSS & Qwen" },
   { name: "Google Gemini", note: "Flash-Lite free tier" },
+  { name: "NVIDIA NIM", note: "Nemotron 3.5 w/ tools" },
+  { name: "Cloudflare Workers AI", note: "Edge Llama free quota" },
   { name: "OpenRouter", note: "Free-only ':free' models" },
-  { name: "Hugging Face", note: "Inference router" },
   { name: "Tavily", note: "Live web research" },
 ];
 
@@ -109,7 +110,7 @@ export default function Home() {
             <div>
               <h2><LocalText en="Multi-provider resilience. Zero hidden fees." hi="मल्टी-प्रोवाइडर क्षमता। कोई छिपा शुल्क नहीं।" /></h2>
               <p>
-                Meshmind routes across Groq, Cerebras, Google Gemini, OpenRouter (`:free` models only), and Hugging Face automatically when rate limits or outages hit — keeping conversation context intact. Tavily powers live cited web research whenever a valid key is active.
+                Meshmind routes across Groq, Cerebras, Google Gemini, NVIDIA NIM, Cloudflare Workers AI, and OpenRouter (`:free` models only) automatically when rate limits or outages hit — keeping conversation context intact. Tavily powers live cited web research whenever a valid key is active.
               </p>
               <div className="provider-strip">
                 {providerBadges.map(p => (

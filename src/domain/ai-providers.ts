@@ -1,4 +1,11 @@
-export type AiProviderId = "groq" | "cerebras" | "gemini" | "openrouter" | "huggingface";
+export type AiProviderId =
+  | "groq"
+  | "cerebras"
+  | "gemini"
+  | "openrouter"
+  | "nvidia"
+  | "cloudflare";
+
 export type CredentialProviderId = AiProviderId | "tavily";
 
 export type ProviderModelSpec = {
@@ -6,6 +13,7 @@ export type ProviderModelSpec = {
   label: string;
   freeTier: boolean;
   supportsTools: boolean;
+  supportsStructuredOutput: boolean;
   contextWindow: number;
 };
 
@@ -14,6 +22,7 @@ export type ProviderSpec = {
   name: string;
   baseUrl: string;
   envKey: string;
+  secondaryEnvKey?: string;
   defaultModel: string;
   models: ProviderModelSpec[];
   freeTierNote: string;
@@ -24,11 +33,12 @@ export const AI_PROVIDER_ORDER: readonly AiProviderId[] = [
   "groq",
   "cerebras",
   "gemini",
+  "nvidia",
+  "cloudflare",
   "openrouter",
-  "huggingface",
 ];
 
-// Models verified directly against live provider /models endpoints (Dec 2026).
+// Models verified directly against live provider endpoints (Dec 2026).
 export const AI_PROVIDERS: Record<AiProviderId, ProviderSpec> = {
   groq: {
     id: "groq",
@@ -36,12 +46,12 @@ export const AI_PROVIDERS: Record<AiProviderId, ProviderSpec> = {
     baseUrl: "https://api.groq.com/openai/v1",
     envKey: "GROQ_API_KEY",
     defaultModel: "openai/gpt-oss-20b",
-    freeTierNote: "Free developer tier with fast inference and rate limits.",
+    freeTierNote: "Free developer tier with fast inference and rate limits. Also powers Whisper voice transcription.",
     docsUrl: "https://console.groq.com/keys",
     models: [
-      { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B (fast)", freeTier: true, supportsTools: true, contextWindow: 131_072 },
-      { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B (reasoning)", freeTier: true, supportsTools: true, contextWindow: 131_072 },
-      { id: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B", freeTier: true, supportsTools: true, contextWindow: 131_072 },
+      { id: "openai/gpt-oss-20b", label: "GPT-OSS 20B (fast)", freeTier: true, supportsTools: true, supportsStructuredOutput: true, contextWindow: 131_072 },
+      { id: "openai/gpt-oss-120b", label: "GPT-OSS 120B (reasoning)", freeTier: true, supportsTools: true, supportsStructuredOutput: true, contextWindow: 131_072 },
+      { id: "qwen/qwen3.8-27b", label: "Qwen 3.8 27B", freeTier: true, supportsTools: true, supportsStructuredOutput: true, contextWindow: 131_072 },
     ],
   },
   cerebras: {
@@ -53,9 +63,9 @@ export const AI_PROVIDERS: Record<AiProviderId, ProviderSpec> = {
     freeTierNote: "Promotional / free tier limits apply; monitor usage carefully.",
     docsUrl: "https://cloud.cerebras.ai/",
     models: [
-      { id: "gpt-oss-120b", label: "GPT-OSS 120B (ultra-fast)", freeTier: true, supportsTools: true, contextWindow: 65_536 },
-      { id: "qwen-3.8-27b", label: "Qwen 3.8 27B", freeTier: true, supportsTools: true, contextWindow: 65_536 },
-      { id: "inkling-2-small", label: "Inkling 2 Small", freeTier: true, supportsTools: false, contextWindow: 32_768 },
+      { id: "gpt-oss-120b", label: "GPT-OSS 120B (ultra-fast)", freeTier: true, supportsTools: true, supportsStructuredOutput: true, contextWindow: 65_536 },
+      { id: "qwen-3.8-27b", label: "Qwen 3.8 27B", freeTier: true, supportsTools: true, supportsStructuredOutput: true, contextWindow: 65_536 },
+      { id: "inkling-2-small", label: "Inkling 2 Small", freeTier: true, supportsTools: false, supportsStructuredOutput: false, contextWindow: 32_768 },
     ],
   },
   gemini: {
@@ -67,9 +77,38 @@ export const AI_PROVIDERS: Record<AiProviderId, ProviderSpec> = {
     freeTierNote: "Google AI Studio free tier (rate-limited).",
     docsUrl: "https://aistudio.google.com/app/apikey",
     models: [
-      { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (fast)", freeTier: true, supportsTools: true, contextWindow: 1_000_000 },
-      { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash", freeTier: true, supportsTools: true, contextWindow: 1_000_000 },
-      { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash-Lite", freeTier: true, supportsTools: true, contextWindow: 1_000_000 },
+      { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite (fast)", freeTier: true, supportsTools: true, supportsStructuredOutput: true, contextWindow: 1_000_000 },
+      { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash", freeTier: true, supportsTools: true, supportsStructuredOutput: true, contextWindow: 1_000_000 },
+      { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash-Lite", freeTier: true, supportsTools: true, supportsStructuredOutput: true, contextWindow: 1_000_000 },
+    ],
+  },
+  nvidia: {
+    id: "nvidia",
+    name: "NVIDIA NIM",
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    envKey: "NVIDIA_API_KEY",
+    defaultModel: "nvidia/nemotron-3.5-lightning-30b-a3b",
+    freeTierNote: "NVIDIA Build free developer credits/rate limits apply; tool calling verified on Nemotron 3.5 Lightning.",
+    docsUrl: "https://build.nvidia.com/",
+    models: [
+      { id: "nvidia/nemotron-3.5-lightning-30b-a3b", label: "Nemotron 3.5 Lightning 30B (verified)", freeTier: true, supportsTools: true, supportsStructuredOutput: false, contextWindow: 131_072 },
+      { id: "nvidia/nemotron-3.5-super-vl-120b-a12b", label: "Nemotron 3.5 Super VL 120B", freeTier: true, supportsTools: false, supportsStructuredOutput: false, contextWindow: 131_072 },
+      { id: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", label: "Nemotron 3 Nano Omni 30B Reasoning", freeTier: true, supportsTools: false, supportsStructuredOutput: false, contextWindow: 65_536 },
+    ],
+  },
+  cloudflare: {
+    id: "cloudflare",
+    name: "Cloudflare Workers AI",
+    baseUrl: "https://api.cloudflare.com/client/v4/accounts/{ACCOUNT_ID}/ai/v1",
+    envKey: "CLOUDFLARE_API_TOKEN",
+    secondaryEnvKey: "CLOUDFLARE_ACCOUNT_ID",
+    defaultModel: "@cf/meta/llama-3.3-70b-instruct-fp8-fast",
+    freeTierNote: "Daily free neuron allowance via Workers AI OpenAI-compatible API; stays within free quota.",
+    docsUrl: "https://developers.cloudflare.com/workers-ai/",
+    models: [
+      { id: "@cf/meta/llama-3.3-70b-instruct-fp8-fast", label: "Llama 3.3 70B Instruct FP8 Fast", freeTier: true, supportsTools: true, supportsStructuredOutput: true, contextWindow: 24_000 },
+      { id: "@cf/meta/llama-3.1-8b-instruct", label: "Llama 3.1 8B Instruct (fast)", freeTier: true, supportsTools: false, supportsStructuredOutput: false, contextWindow: 16_000 },
+      { id: "@cf/meta/llama-4-scout-17b-16e-instruct", label: "Llama 4 Scout 17B", freeTier: true, supportsTools: true, supportsStructuredOutput: false, contextWindow: 32_768 },
     ],
   },
   openrouter: {
@@ -81,24 +120,10 @@ export const AI_PROVIDERS: Record<AiProviderId, ProviderSpec> = {
     freeTierNote: "Free-Only Mode restricts OpenRouter strictly to ':free' models.",
     docsUrl: "https://openrouter.ai/keys",
     models: [
-      { id: "liquid/lfm-3-1.7b:free", label: "LFM 3 1.7B (free)", freeTier: true, supportsTools: false, contextWindow: 32_768 },
-      { id: "scaledown/toolcall:free", label: "Scaledown Toolcall (free)", freeTier: true, supportsTools: true, contextWindow: 32_768 },
-      { id: "nvidia/nemotron-3.5-super-vl:free", label: "Nemotron 3.5 Super VL (free)", freeTier: true, supportsTools: true, contextWindow: 65_536 },
-      { id: "z-ai/glm-5.3:free", label: "GLM 5.3 (free)", freeTier: true, supportsTools: true, contextWindow: 65_536 },
-    ],
-  },
-  huggingface: {
-    id: "huggingface",
-    name: "Hugging Face",
-    baseUrl: "https://router.huggingface.co/v1",
-    envKey: "HUGGINGFACE_API_KEY",
-    defaultModel: "Qwen/Qwen4-35B-A3B",
-    freeTierNote: "Free monthly inference allowance only; HTTP 402 halts safely without charges.",
-    docsUrl: "https://huggingface.co/settings/tokens",
-    models: [
-      { id: "Qwen/Qwen4-35B-A3B", label: "Qwen 4 35B-A3B", freeTier: true, supportsTools: true, contextWindow: 32_768 },
-      { id: "deepseek-ai/DeepSeek-V4.1-Flash-1214", label: "DeepSeek V4.1 Flash", freeTier: true, supportsTools: false, contextWindow: 32_768 },
-      { id: "zai-org/GLM-5.4", label: "GLM 5.4", freeTier: true, supportsTools: false, contextWindow: 32_768 },
+      { id: "liquid/lfm-3-1.7b:free", label: "LFM 3 1.7B (free)", freeTier: true, supportsTools: false, supportsStructuredOutput: false, contextWindow: 32_768 },
+      { id: "scaledown/toolcall:free", label: "Scaledown Toolcall (free)", freeTier: true, supportsTools: true, supportsStructuredOutput: true, contextWindow: 32_768 },
+      { id: "nvidia/nemotron-3.5-super-vl:free", label: "Nemotron 3.5 Super VL (free)", freeTier: true, supportsTools: false, supportsStructuredOutput: false, contextWindow: 65_536 },
+      { id: "z-ai/glm-5.3:free", label: "GLM 5.3 (free)", freeTier: true, supportsTools: true, supportsStructuredOutput: false, contextWindow: 65_536 },
     ],
   },
 };
@@ -113,7 +138,6 @@ export function isAllowedInFreeOnlyMode(provider: AiProviderId, modelId: string)
   const spec = AI_PROVIDERS[provider];
   const known = spec.models.find(m => m.id === modelId);
   if (known) return known.freeTier;
-  // Unknown OpenRouter models must carry :free suffix.
   if (provider === "openrouter") return modelId.endsWith(":free");
   return true;
 }
@@ -124,4 +148,14 @@ export function isAiProviderId(value: string): value is AiProviderId {
 
 export function isCredentialProviderId(value: string): value is CredentialProviderId {
   return (ALL_CREDENTIAL_PROVIDERS as readonly string[]).includes(value);
+}
+
+export function resolveProviderBaseUrl(provider: AiProviderId, accountId?: string | null): string | null {
+  const spec = AI_PROVIDERS[provider];
+  if (provider === "cloudflare") {
+    const acct = accountId?.trim();
+    if (!acct || !/^[a-f0-9]{16,64}$/i.test(acct)) return null;
+    return spec.baseUrl.replace("{ACCOUNT_ID}", acct);
+  }
+  return spec.baseUrl;
 }
