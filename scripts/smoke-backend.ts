@@ -32,7 +32,7 @@ async function main() {
     const second = await call("/api/session", "POST", { accessCode }); status(second, 201); b = second.cookie; assert.ok(b);
     const directory = await call("/api/agents", "GET", undefined, a); status(directory, 200);
     const agents = directory.data.agents as { id: string; fingerprint: string; reputation: number }[];
-    assert.equal(agents.length, 6);
+    assert.equal(agents.length, 13);
     assert.ok(agents.every(agent => agent.reputation === 50 && !!agent.fingerprint));
     assert.doesNotMatch(JSON.stringify(directory.data), /encryptedKey|privateKey|tokenHash/);
     const created = await call("/api/runs", "POST", {}, a); status(created, 201);

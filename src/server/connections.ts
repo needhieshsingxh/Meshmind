@@ -219,9 +219,12 @@ export function connectorOAuthStatus(env: Record<string, string | undefined> = p
       configured: true,
       available: true,
       credentialsPresent: true,
+      oauthConfigured: !!(env.GITHUB_OAUTH_CLIENT_ID?.trim() && env.GITHUB_OAUTH_CLIENT_SECRET?.trim() && env.GITHUB_OAUTH_REDIRECT_URI?.trim()),
       routesImplemented: githubPresent,
-      scopes: ["repo:read", "metadata:read"],
-      setupNote: "Connect immediately with a fine-grained read-only GitHub Personal Access Token (Metadata/Contents/Issues read).",
+      scopes: ["read:user", "repo"],
+      setupNote: githubPresent
+        ? "GitHub OAuth is configured and ready — click Connect GitHub, or use a fine-grained read-only PAT."
+        : "Connect immediately with a fine-grained read-only GitHub Personal Access Token (Metadata/Contents/Issues read).",
     },
     notionOAuthStatus(env),
     {

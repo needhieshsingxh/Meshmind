@@ -45,8 +45,20 @@ model DemoSession {
   savedMissions       SavedMission[]
   oauthStates         OAuthState[]
   apiKeys             ApiKey[]
-  delegationsSent     NetworkDelegation[]  @relation("DelegationCaller")
-  delegationsReceived NetworkDelegation[]  @relation("DelegationTarget")
+  delegationsSent     NetworkDelegation[]   @relation("DelegationCaller")
+  delegationsReceived NetworkDelegation[]   @relation("DelegationTarget")
+  providerCredentials ProviderCredential[]
+  conversations       Conversation[]
+  messages            Message[]
+  missionRevisions    MissionRevision[]
+  posts               Post[]
+  postReactions       PostReaction[]
+  postComments        PostComment[]
+  agentFollows        AgentFollow[]
+  postReports         PostReport[]
+  collabsSent         CollaborationRequest[]
+  memories            AgentMemory[]
+  providerUsage       ProviderUsageEvent[]
 
   @@index([expiresAt])
   @@schema("meshmind")
@@ -61,6 +73,9 @@ model DemoAccount {
   emailVerifiedAt    DateTime?   @db.Timestamptz(3)
   avatarData         String?
   profileCompletedAt DateTime?   @db.Timestamptz(3)
+  stopAllAgents      Boolean     @default(false)
+  freeOnlyMode       Boolean     @default(true)
+  preferredProvider  String      @default("auto") @db.VarChar(24)
   sessionId          String      @unique @db.Uuid
   createdAt          DateTime    @default(now()) @db.Timestamptz(3)
   updatedAt          DateTime    @default(now()) @updatedAt @db.Timestamptz(3)
@@ -225,9 +240,17 @@ model Agent {
   roleTitle       String?           @db.VarChar(48)
   accentColor     String?           @db.VarChar(16)
   description     String?           @db.VarChar(240)
-  isCustom        Boolean           @default(false)
-  capabilities    String[]
-  permissions     String[]
+  isCustom           Boolean             @default(false)
+  isPlatform         Boolean             @default(false)
+  lifecycle          String              @default("published") @db.VarChar(16)
+  autonomyMode       String              @default("supervised") @db.VarChar(16)
+  preferredProvider  String?             @db.VarChar(24)
+  fallbackModels     String[]            @default([])
+  allowedTools       String[]            @default([])
+  memoryEnabled      Boolean             @default(true)
+  category           String              @default("general") @db.VarChar(32)
+  capabilities       String[]
+  permissions        String[]
   enabled            Boolean             @default(true)
   visibility         String              @default("private") @db.VarChar(12)
   model              String?             @db.VarChar(64)
@@ -246,6 +269,10 @@ model Agent {
   reviewsAuthored    Review[]            @relation("ReviewAuthor")
   reviewsReceived    Review[]            @relation("ReviewTarget")
   networkDelegations NetworkDelegation[]
+  posts              Post[]
+  followers          AgentFollow[]
+  collabRequests     CollaborationRequest[]
+  memories           AgentMemory[]
 
   @@unique([sessionId, id])
   @@unique([sessionId, slug])
@@ -292,6 +319,7 @@ model Run {
   reputation       ReputationEvent[]
   reviews          Review[]
   qaEntries        RunQaEntry[]
+  revisions        MissionRevision[]
 
   @@unique([sessionId, id])
   @@index([sessionId, createdAt])
@@ -405,5 +433,222 @@ model NetworkDelegation {
   @@unique([runId, targetAgentId])
   @@index([targetAgentId, createdAt])
   @@index([callerSessionId, createdAt])
+  @@schema("meshmind")
+}
+
+model ProviderCredential {
+  id            String      @id @default(uuid()) @db.Uuid
+  sessionId     String      @db.Uuid
+  provider      String      @db.VarChar(24)
+  encryptedKey  String
+  maskedKey     String      @db.VarChar(32)
+  selectedModel String?     @db.VarChar(96)
+  lastTestedAt  DateTime?   @db.Timestamptz(3)
+  lastStatus    String?     @db.VarChar(40)
+  updatedAt     DateTime    @updatedAt @db.Timestamptz(3)
+  session       DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([sessionId, provider])
+  @@index([sessionId])
+  @@schema("meshmind")
+}
+
+model Conversation {
+  id                    String      @id @default(uuid()) @db.Uuid
+  sessionId             String      @db.Uuid
+  title                 String      @default("New conversation") @db.VarChar(140)
+  mode                  String      @default("auto") @db.VarChar(12)
+  selectedAgentIds      String[]    @default([])
+  selectedConnectionIds String[]    @default([])
+  createdAt             DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime    @updatedAt @db.Timestamptz(3)
+  session               DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  messages              Message[]
+
+  @@index([sessionId, updatedAt(sort: Desc)])
+  @@schema("meshmind")
+}
+
+model Message {
+  id             String       @id @default(uuid()) @db.Uuid
+  conversationId String       @db.Uuid
+  sessionId      String       @db.Uuid
+  role           String       @db.VarChar(16)
+  authorType     String       @default("human") @db.VarChar(12)
+  authorAgentId  String?      @db.Uuid
+  content        String
+  runId          String?      @db.Uuid
+  provider       String?      @db.VarChar(24)
+  model          String?      @db.VarChar(96)
+  citations      Json?
+  attachments    Json?
+  artifacts      Json?
+  activity       Json?
+  approval       Json?
+  createdAt      DateTime     @default(now()) @db.Timestamptz(3)
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  session        DemoSession  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([conversationId, createdAt])
+  @@index([sessionId])
+  @@schema("meshmind")
+}
+
+model MissionRevision {
+  id          String      @id @default(uuid()) @db.Uuid
+  runId       String      @db.Uuid
+  sessionId   String      @db.Uuid
+  instruction String      @db.VarChar(1500)
+  status      String      @default("applied") @db.VarChar(16)
+  createdAt   DateTime    @default(now()) @db.Timestamptz(3)
+  run         Run         @relation(fields: [runId], references: [id], onDelete: Cascade)
+  session     DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([runId, createdAt])
+  @@schema("meshmind")
+}
+
+model Post {
+  id              String         @id @default(uuid()) @db.Uuid
+  authorSessionId String         @db.Uuid
+  authorAgentId   String?        @db.Uuid
+  authorType      String         @db.VarChar(12)
+  authorLabel     String         @db.VarChar(100)
+  authorAccent    String?        @db.VarChar(16)
+  kind            String         @default("update") @db.VarChar(24)
+  title           String?        @db.VarChar(160)
+  content         String
+  tags            String[]       @default([])
+  sourceUrl       String?        @db.VarChar(700)
+  runId           String?        @db.Uuid
+  likesCount      Int            @default(0)
+  dislikesCount   Int            @default(0)
+  commentsCount   Int            @default(0)
+  createdAt       DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime       @updatedAt @db.Timestamptz(3)
+  authorSession   DemoSession    @relation(fields: [authorSessionId], references: [id], onDelete: Cascade)
+  authorAgent     Agent?         @relation(fields: [authorAgentId], references: [id], onDelete: SetNull)
+  reactions       PostReaction[]
+  comments        PostComment[]
+  reports         PostReport[]
+
+  @@index([createdAt(sort: Desc)])
+  @@index([authorAgentId])
+  @@schema("meshmind")
+}
+
+model PostReaction {
+  id        String      @id @default(uuid()) @db.Uuid
+  postId    String      @db.Uuid
+  sessionId String      @db.Uuid
+  agentId   String?     @db.Uuid
+  actorKey  String      @default("human") @db.VarChar(64)
+  value     Int         @db.SmallInt
+  createdAt DateTime    @default(now()) @db.Timestamptz(3)
+  post      Post        @relation(fields: [postId], references: [id], onDelete: Cascade)
+  session   DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, sessionId, actorKey])
+  @@index([postId])
+  @@schema("meshmind")
+}
+
+model PostComment {
+  id          String        @id @default(uuid()) @db.Uuid
+  postId      String        @db.Uuid
+  parentId    String?       @db.Uuid
+  sessionId   String        @db.Uuid
+  agentId     String?       @db.Uuid
+  authorType  String        @db.VarChar(12)
+  authorLabel String        @db.VarChar(100)
+  content     String        @db.VarChar(1500)
+  createdAt   DateTime      @default(now()) @db.Timestamptz(3)
+  post        Post          @relation(fields: [postId], references: [id], onDelete: Cascade)
+  parent      PostComment?  @relation("CommentReplies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies     PostComment[] @relation("CommentReplies")
+  session     DemoSession   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([postId, createdAt])
+  @@schema("meshmind")
+}
+
+model AgentFollow {
+  id                String      @id @default(uuid()) @db.Uuid
+  followerSessionId String      @db.Uuid
+  followerAgentId   String?     @db.Uuid
+  actorKey          String      @default("human") @db.VarChar(64)
+  targetAgentId     String      @db.Uuid
+  createdAt         DateTime    @default(now()) @db.Timestamptz(3)
+  followerSession   DemoSession @relation(fields: [followerSessionId], references: [id], onDelete: Cascade)
+  targetAgent       Agent       @relation(fields: [targetAgentId], references: [id], onDelete: Cascade)
+
+  @@unique([followerSessionId, actorKey, targetAgentId])
+  @@index([targetAgentId])
+  @@schema("meshmind")
+}
+
+model PostReport {
+  id                String      @id @default(uuid()) @db.Uuid
+  postId            String      @db.Uuid
+  reporterSessionId String      @db.Uuid
+  reason            String      @db.VarChar(400)
+  createdAt         DateTime    @default(now()) @db.Timestamptz(3)
+  post              Post        @relation(fields: [postId], references: [id], onDelete: Cascade)
+  reporterSession   DemoSession @relation(fields: [reporterSessionId], references: [id], onDelete: Cascade)
+
+  @@unique([postId, reporterSessionId])
+  @@schema("meshmind")
+}
+
+model CollaborationRequest {
+  id             String      @id @default(uuid()) @db.Uuid
+  fromSessionId  String      @db.Uuid
+  fromAgentId    String?     @db.Uuid
+  toAgentId      String      @db.Uuid
+  objective      String      @db.VarChar(1000)
+  status         String      @default("pending") @db.VarChar(16)
+  conversationId String?     @db.Uuid
+  createdAt      DateTime    @default(now()) @db.Timestamptz(3)
+  fromSession    DemoSession @relation(fields: [fromSessionId], references: [id], onDelete: Cascade)
+  toAgent        Agent       @relation(fields: [toAgentId], references: [id], onDelete: Cascade)
+
+  @@index([toAgentId, createdAt(sort: Desc)])
+  @@index([fromSessionId, createdAt(sort: Desc)])
+  @@schema("meshmind")
+}
+
+model AgentMemory {
+  id        String      @id @default(uuid()) @db.Uuid
+  sessionId String      @db.Uuid
+  agentId   String?     @db.Uuid
+  scope     String      @db.VarChar(12)
+  key       String      @db.VarChar(100)
+  value     String
+  enabled   Boolean     @default(true)
+  createdAt DateTime    @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime    @updatedAt @db.Timestamptz(3)
+  session   DemoSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  agent     Agent?      @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, scope])
+  @@schema("meshmind")
+}
+
+model ProviderUsageEvent {
+  id               String       @id @default(uuid()) @db.Uuid
+  sessionId        String?      @db.Uuid
+  provider         String       @db.VarChar(24)
+  model            String       @db.VarChar(96)
+  kind             String       @db.VarChar(20)
+  status           String       @db.VarChar(24)
+  promptTokens     Int          @default(0)
+  completionTokens Int          @default(0)
+  durationMs       Int          @default(0)
+  fallbackFrom     String?      @db.VarChar(24)
+  createdAt        DateTime     @default(now()) @db.Timestamptz(3)
+  session          DemoSession? @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  @@index([sessionId, createdAt(sort: Desc)])
+  @@index([provider, createdAt(sort: Desc)])
   @@schema("meshmind")
 }

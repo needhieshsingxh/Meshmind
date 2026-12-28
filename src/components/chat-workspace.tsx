@@ -1,0 +1,555 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from "react";
+import {
+  AlertTriangle,
+  Bot,
+  Cable,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  FileUp,
+  Loader2,
+  MessageSquarePlus,
+  Pencil,
+  Send,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Users,
+  X,
+} from "lucide-react";
+import { SafeMarkdown } from "./safe-markdown";
+import { AgentAvatar } from "./agent-avatar";
+import { VoiceWidget } from "./voice-widget";
+import type { ActivityStep, ChatArtifact, ChatCitation, InlineApproval } from "@/server/chat-engine";
+
+type ConvSummary = {
+  id: string;
+  title: string;
+  mode: "auto" | "team";
+  selectedAgentIds: string[];
+  selectedConnectionIds: string[];
+  updatedAt: string;
+  _count?: { messages: number };
+};
+
+type MessageDto = {
+  id: string;
+  role: "user" | "assistant" | "system";
+  authorType: "human" | "agent" | "system";
+  content: string;
+  provider?: string | null;
+  model?: string | null;
+  citations?: ChatCitation[] | null;
+  artifacts?: ChatArtifact[] | null;
+  activity?: ActivityStep[] | null;
+  approval?: InlineApproval | null;
+  createdAt: string;
+};
+
+type ConnectionSummary = { id: string; name: string; provider?: string; enabled: boolean; authorizedForMissions: boolean };
+
+export function ChatWorkspace({
+  connections,
+  preselectedAgentIds = [],
+  onClearPreselect,
+  voiceEnabled,
+  stopAllAgents,
+  onOpenConnections,
+}: {
+  connections: ConnectionSummary[];
+  preselectedAgentIds?: string[];
+  onClearPreselect?: () => void;
+  voiceEnabled: boolean;
+  stopAllAgents: boolean;
+  onOpenConnections: () => void;
+}) {
+  const [convs, setConvs] = useState<ConvSummary[]>([]);
+  const [activeId, setActiveId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<MessageDto[]>([]);
+  const [mode, setMode] = useState<"auto" | "team">("auto");
+  const [input, setInput] = useState("");
+  const [selectedConns, setSelectedConns] = useState<string[]>([]);
+  const [attachmentText, setAttachmentText] = useState("");
+  const [attachmentName, setAttachmentName] = useState("");
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState("");
+  const [editingTitleId, setEditingTitleId] = useState<string | null>(null);
+  const [titleDraft, setTitleDraft] = useState("");
+  const [expandedActivity, setExpandedActivity] = useState<Record<string, boolean>>({});
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+
+  const loadConvs = useCallback(async () => {
+    const res = await fetch("/api/conversations", { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    const list: ConvSummary[] = data.conversations ?? [];
+    setConvs(list);
+    return list;
+  }, []);
+
+  const openConv = useCallback(async (id: string) => {
+    setActiveId(id);
+    setError("");
+    const res = await fetch(`/api/conversations/${id}`, { cache: "no-store" });
+    if (!res.ok) return;
+    const data = await res.json();
+    setMessages(data.conversation?.messages ?? []);
+    if (data.conversation?.mode === "team" || data.conversation?.mode === "auto") {
+      setMode(data.conversation.mode);
+    }
+  }, []);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    fetch("/api/conversations", { cache: "no-store", signal: ctrl.signal })
+      .then(r => (r.ok ? r.json() : null))
+      .then(data => {
+        if (!data || ctrl.signal.aborted) return;
+        const list: ConvSummary[] = data.conversations ?? [];
+        setConvs(list);
+        if (list.length > 0) {
+          const firstId = list[0].id;
+          setActiveId(firstId);
+          return fetch(`/api/conversations/${firstId}`, { cache: "no-store", signal: ctrl.signal })
+            .then(r => (r.ok ? r.json() : null))
+            .then(d => {
+              if (!d || ctrl.signal.aborted) return;
+              setMessages(d.conversation?.messages ?? []);
+              if (d.conversation?.mode === "team" || d.conversation?.mode === "auto") {
+                setMode(d.conversation.mode);
+              }
+            });
+        }
+      })
+      .catch(() => undefined);
+    return () => ctrl.abort();
+  }, []);
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [messages.length, sending]);
+
+  async function createNewChat() {
+    setError("");
+    const res = await fetch("/api/conversations", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode, selectedAgentIds: preselectedAgentIds }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setError(String(data.error ?? "Could not create conversation"));
+      return null;
+    }
+    const created: ConvSummary = data.conversation;
+    setConvs(prev => [created, ...prev]);
+    setActiveId(created.id);
+    setMessages([]);
+    onClearPreselect?.();
+    return created.id;
+  }
+
+  async function renameConv(id: string) {
+    if (!titleDraft.trim()) return;
+    const res = await fetch(`/api/conversations/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: titleDraft.trim() }),
+    });
+    if (res.ok) {
+      setConvs(prev => prev.map(c => (c.id === id ? { ...c, title: titleDraft.trim() } : c)));
+    }
+    setEditingTitleId(null);
+  }
+
+  async function deleteConv(id: string) {
+    const res = await fetch(`/api/conversations/${id}`, { method: "DELETE" });
+    if (!res.ok) return;
+    setConvs(prev => prev.filter(c => c.id !== id));
+    if (activeId === id) {
+      setActiveId(null);
+      setMessages([]);
+    }
+  }
+
+  async function handleFile(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch("/api/missions/parse", { method: "POST", body: fd });
+    const data = await res.json();
+    if (!res.ok) {
+      setError(data.message ?? "Unsupported or oversized file.");
+      return;
+    }
+    const doc = data.document as { name: string; text?: string; rows?: unknown[] };
+    setAttachmentName(doc.name);
+    setAttachmentText(doc.text ? doc.text.slice(0, 8000) : JSON.stringify(doc.rows?.slice(0, 30) ?? []));
+  }
+
+  async function sendMessage(e?: FormEvent) {
+    e?.preventDefault();
+    const content = input.trim();
+    if (!content) return;
+    setError("");
+    setSending(true);
+    try {
+      let convId = activeId;
+      if (!convId) {
+        convId = await createNewChat();
+        if (!convId) return;
+      }
+      // Show optimistic user message immediately without locking chat forever.
+      const tempId = `tmp-${Date.now()}`;
+      setMessages(prev => [
+        ...prev,
+        { id: tempId, role: "user", authorType: "human", content, createdAt: new Date().toISOString() },
+      ]);
+      setInput("");
+      const attach = attachmentText ? `[${attachmentName}]\n${attachmentText}` : undefined;
+      setAttachmentName("");
+      setAttachmentText("");
+
+      const res = await fetch(`/api/conversations/${convId}/messages`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          content,
+          mode,
+          selectedAgentIds: preselectedAgentIds,
+          selectedConnectionIds: selectedConns,
+          ...(attach ? { attachmentSummary: attach } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setError(String(data.error ?? "Request failed").replaceAll("_", " "));
+        setMessages(prev => prev.filter(m => m.id !== tempId));
+        setInput(content);
+        return;
+      }
+      setMessages(prev => [
+        ...prev.filter(m => m.id !== tempId),
+        data.userMessage,
+        data.assistantMessage,
+      ]);
+      void loadConvs();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Network error sending message.");
+    } finally {
+      setSending(false);
+    }
+  }
+
+  async function decideApproval(messageId: string, decision: "approve" | "reject") {
+    if (!activeId) return;
+    setError("");
+    const res = await fetch(`/api/conversations/${activeId}/approvals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ messageId, decision }),
+    });
+    const data = await res.json();
+    if (!res.ok) {
+      setError(String(data.error ?? "Approval failed").replaceAll("_", " "));
+      return;
+    }
+    setMessages(prev => prev.map(m => (m.id === messageId ? { ...m, approval: data.approval } : m)));
+  }
+
+  function downloadArtifact(art: ChatArtifact) {
+    const blob = new Blob([art.content], { type: "text/markdown" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${art.title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40) || "artifact"}.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  const authorizedConns = connections.filter(c => c.enabled && c.authorizedForMissions);
+
+  return (
+    <div className="mm2-chat-shell">
+      <aside className="mm2-chat-history" aria-label="Conversation history">
+        <button type="button" className="primary-button" style={{ width: "100%" }} onClick={() => void createNewChat()}>
+          <MessageSquarePlus size={15} /> New chat
+        </button>
+        <div className="mm2-conv-list">
+          {convs.map(c => (
+            <div key={c.id} className={`mm2-conv-item ${c.id === activeId ? "active" : ""}`}>
+              {editingTitleId === c.id ? (
+                <form onSubmit={e => { e.preventDefault(); void renameConv(c.id); }} className="mm2-conv-edit">
+                  <input value={titleDraft} onChange={e => setTitleDraft(e.target.value)} autoFocus />
+                  <button type="submit" aria-label="Save title"><Check size={13} /></button>
+                </form>
+              ) : (
+                <>
+                  <button type="button" className="mm2-conv-open" onClick={() => void openConv(c.id)}>
+                    <span>{c.title}</span>
+                    <small>{c.mode === "team" ? "Team" : "Auto"} · {c._count?.messages ?? 0}</small>
+                  </button>
+                  <div className="mm2-conv-actions">
+                    <button type="button" aria-label="Rename conversation" onClick={() => { setEditingTitleId(c.id); setTitleDraft(c.title); }}>
+                      <Pencil size={12} />
+                    </button>
+                    <button type="button" aria-label="Delete conversation" onClick={() => void deleteConv(c.id)}>
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          ))}
+          {!convs.length && <p className="muted" style={{ fontSize: 12, padding: "12px 6px" }}>No conversations yet. Start chatting to persist threads here.</p>}
+        </div>
+      </aside>
+
+      <div className="mm2-chat-main">
+        {stopAllAgents && (
+          <div className="workspace-error" style={{ marginTop: 0, marginBottom: 12 }} role="alert">
+            <AlertTriangle size={15} style={{ verticalAlign: "-2px", marginRight: 6 }} />
+            <strong>Stop All Agents is active.</strong> Re-enable agent execution in Account Settings → Security before running new turns.
+          </div>
+        )}
+
+        <div className="mm2-messages" aria-live="polite">
+          {!messages.length ? (
+            <div className="mm2-chat-empty">
+              <div className="mm2-empty-avatars">
+                <AgentAvatar identity="atlas" name="Atlas" accentColor="#E85D32" size="md" state="idle" />
+                <AgentAvatar identity="scout" name="Scout" accentColor="#38BDF8" size="md" state="discovering" />
+                <AgentAvatar identity="veritas" name="Veritas" accentColor="#10B981" size="md" state="verifying" />
+              </div>
+              <h2>One conversation. A network of intelligence.</h2>
+              <p className="muted">
+                Ask any question directly, attach files, connect apps, or switch to <strong>Agent Team</strong> to collaborate with 12+ specialized AI agents. Follow-up instructions can be sent anytime.
+              </p>
+              <div className="mm2-suggestions">
+                {[
+                  "Research the current market for lawyers in India, identify a SaaS idea buildable in one week with free AI tools, and prepare a roadmap.",
+                  "Compare microservices vs modular monolith for a small hackathon startup.",
+                  "Draft a crisp security review checklist for an OAuth web application.",
+                ].map(s => (
+                  <button key={s} type="button" className="mm2-suggestion-chip" onClick={() => setInput(s)}>
+                    {s}
+                  </button>
+                ))}
+              </div>
+            </div>
+          ) : (
+            messages.map(msg => {
+              const hasActivity = Array.isArray(msg.activity) && msg.activity.length > 0;
+              const isExpanded = !!expandedActivity[msg.id];
+              return (
+                <article key={msg.id} className={`mm2-msg mm2-msg-${msg.role}`}>
+                  <div className="mm2-msg-meta">
+                    <strong>{msg.role === "user" ? "You" : msg.authorType === "system" ? "Meshmind System" : "Meshmind"}</strong>
+                    {msg.provider && msg.model && (
+                      <span className="pill-label">{msg.provider} · {msg.model}</span>
+                    )}
+                    {msg.role === "assistant" && (
+                      <button
+                        type="button"
+                        className="mm2-icon-btn"
+                        aria-label="Copy response"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(msg.content);
+                          setCopiedId(msg.id);
+                          setTimeout(() => setCopiedId(null), 1500);
+                        }}
+                      >
+                        {copiedId === msg.id ? <Check size={13} /> : <Copy size={13} />}
+                      </button>
+                    )}
+                  </div>
+
+                  {hasActivity && (
+                    <div className="mm2-activity-box">
+                      <button
+                        type="button"
+                        className="mm2-activity-toggle"
+                        onClick={() => setExpandedActivity(p => ({ ...p, [msg.id]: !p[msg.id] }))}
+                      >
+                        {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                        <Users size={14} />
+                        <span>{msg.activity!.length} agent collaboration step(s)</span>
+                      </button>
+                      {isExpanded && (
+                        <div className="mm2-activity-list">
+                          {msg.activity!.map((st, idx) => (
+                            <div key={idx} className="mm2-activity-item">
+                              <AgentAvatar identity={st.agentSlug} name={st.agentName} accentColor={st.accentColor} size="sm" state={st.status === "completed" ? "completed" : st.status === "failed" ? "failed" : st.status === "waiting_for_approval" ? "awaiting_approval" : "working"} />
+                              <div>
+                                <strong>{st.agentName}</strong> <small className="muted">({st.role}) · {st.status.replaceAll("_", " ")}</small>
+                                {st.provider && <span className="pill-label" style={{ marginLeft: 6 }}>{st.provider}/{st.model}{st.durationMs ? ` · ${st.durationMs}ms` : ""}</span>}
+                                <p>{st.summary}</p>
+                                {st.fallbacks && st.fallbacks.length > 0 && (
+                                  <small className="muted">Fallback from: {st.fallbacks.map(f => `${f.from} (${f.reason})`).join(" → ")}</small>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {msg.role === "user" ? (
+                    <p style={{ whiteSpace: "pre-wrap" }}>{msg.content}</p>
+                  ) : (
+                    <SafeMarkdown content={msg.content} />
+                  )}
+
+                  {Array.isArray(msg.citations) && msg.citations.length > 0 && (
+                    <div className="mm2-citations">
+                      <strong><ShieldCheck size={13} /> Verified web sources</strong>
+                      <div className="mm2-citation-list">
+                        {msg.citations.map((c, i) => (
+                          <a key={i} href={c.url} target="_blank" rel="noopener noreferrer" className="mm2-citation-chip">
+                            <span>[{i + 1}] {c.title}</span>
+                            <ExternalLink size={11} />
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {Array.isArray(msg.artifacts) && msg.artifacts.length > 0 && (
+                    <div className="mm2-artifacts">
+                      {msg.artifacts.map(art => (
+                        <div key={art.id} className="mm2-artifact-card">
+                          <div>
+                            <span className="pill-label">{art.kind} artifact</span>
+                            <strong>{art.title}</strong>
+                          </div>
+                          <button type="button" className="secondary-button" onClick={() => downloadArtifact(art)}>
+                            <Download size={14} /> Download .md
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {msg.approval && (
+                    <div className="mm2-approval-card">
+                      <div>
+                        <strong>Inline approval · {msg.approval.agentName} → {msg.approval.target}</strong>
+                        <p className="muted">
+                          Action: Create page &ldquo;{msg.approval.title}&rdquo; ({msg.approval.status}).
+                        </p>
+                        {msg.approval.resultUrl && (
+                          <a href={msg.approval.resultUrl} target="_blank" rel="noopener noreferrer" className="text-link">
+                            Open created Notion page <ExternalLink size={12} />
+                          </a>
+                        )}
+                        {msg.approval.error && <p className="danger" style={{ fontSize: 13 }}>{msg.approval.error}</p>}
+                      </div>
+                      {msg.approval.status === "pending" && (
+                        <div className="button-row">
+                          <button type="button" className="primary-button" onClick={() => void decideApproval(msg.id, "approve")}>
+                            Approve & execute
+                          </button>
+                          <button type="button" className="secondary-button stop-button" onClick={() => void decideApproval(msg.id, "reject")}>
+                            Reject
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </article>
+              );
+            })
+          )}
+          {sending && (
+            <div className="mm2-msg mm2-msg-assistant" style={{ display: "flex", alignItems: "center", gap: 10 }}>
+              <Loader2 size={16} className="spin-icon" />
+              <span className="muted">
+                {mode === "team" ? "Coordinating collaborating agents across live providers…" : "Thinking with live multi-provider routing…"}
+              </span>
+            </div>
+          )}
+          <div ref={endRef} />
+        </div>
+
+        {error && <p className="workspace-error" role="alert" style={{ marginTop: 8 }}>{error}</p>}
+
+        <form className="mm2-composer" onSubmit={e => void sendMessage(e)}>
+          {attachmentName && (
+            <span className="file-chip" style={{ marginBottom: 6 }}>
+              <strong>{attachmentName}</strong>
+              <button type="button" aria-label="Remove attachment" onClick={() => { setAttachmentName(""); setAttachmentText(""); }}>
+                <X size={12} />
+              </button>
+            </span>
+          )}
+          <textarea
+            rows={2}
+            value={input}
+            onChange={e => setInput(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                void sendMessage();
+              }
+            }}
+            placeholder="Message Meshmind, assign a task, or send a follow-up requirement anytime…"
+            aria-label="Chat message"
+          />
+          <div className="mm2-composer-bar">
+            <div className="mm2-composer-controls">
+              <div className="mm2-mode-switch" role="group" aria-label="Execution mode">
+                <button type="button" className={mode === "auto" ? "active" : ""} onClick={() => setMode("auto")}>
+                  <Sparkles size={13} /> Auto
+                </button>
+                <button type="button" className={mode === "team" ? "active" : ""} onClick={() => setMode("team")}>
+                  <Bot size={13} /> Agent Team
+                </button>
+              </div>
+              <label className="compact-button file-import">
+                <FileUp size={13} /> Attach
+                <input type="file" accept=".csv,.json,.txt,.md,.pdf" onChange={e => void handleFile(e)} />
+              </label>
+              <button type="button" className="compact-button" onClick={onOpenConnections}>
+                <Cable size={13} /> {authorizedConns.length ? `${authorizedConns.length} connected` : "Connect apps"}
+              </button>
+              <VoiceWidget
+                voiceEnabled={voiceEnabled}
+                mode="translate"
+                disabled={false}
+                onTranscript={txt => setInput(p => (p ? `${p} ${txt}` : txt))}
+                onError={msg => setError(msg)}
+              />
+            </div>
+            <button type="submit" className="primary-button" disabled={!input.trim()}>
+              <Send size={14} /> Send
+            </button>
+          </div>
+          {authorizedConns.length > 0 && (
+            <div className="conn-selector-row" style={{ marginTop: 6 }}>
+              <span className="muted" style={{ fontSize: 12 }}>Active sources:</span>
+              {authorizedConns.map(c => (
+                <label key={c.id} className="inline-check" style={{ fontSize: 12 }}>
+                  <input
+                    type="checkbox"
+                    checked={selectedConns.includes(c.id)}
+                    onChange={() => setSelectedConns(prev => prev.includes(c.id) ? prev.filter(x => x !== c.id) : [...prev, c.id])}
+                  />
+                  <span>{c.name}</span>
+                </label>
+              ))}
+            </div>
+          )}
+        </form>
+      </div>
+    </div>
+  );
+}

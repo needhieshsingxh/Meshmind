@@ -3,7 +3,9 @@ import { z } from "zod";
 import { apiFailure, enforceOrigin, json, readJson } from "@/server/http";
 import { requireApiOrSession, requireSession } from "@/server/sessions";
 import { createAgentInputSchema, createCustomAgent, listAgents, listNetworkAgents, provisionOrbitAgent } from "@/server/runs";
+import { ensurePlatformAgents } from "@/server/platform-seed";
 import { SUPPORTED_GROQ_MODELS } from "@/domain/groq-tools";
+import { AI_PROVIDERS } from "@/domain/ai-providers";
 import { ApiError } from "@/server/config";
 
 export const runtime = "nodejs";
@@ -11,11 +13,12 @@ export const runtime = "nodejs";
 export async function GET(request: NextRequest) {
   try {
     const { sessionId } = await requireApiOrSession(request, "agents:read");
+    await ensurePlatformAgents(sessionId);
     const [agents, networkAgents] = await Promise.all([
       listAgents(sessionId),
       listNetworkAgents(sessionId),
     ]);
-    return json({ agents, networkAgents, supportedModels: SUPPORTED_GROQ_MODELS });
+    return json({ agents, networkAgents, supportedModels: SUPPORTED_GROQ_MODELS, providers: AI_PROVIDERS });
   } catch (error) {
     return apiFailure(error);
   }

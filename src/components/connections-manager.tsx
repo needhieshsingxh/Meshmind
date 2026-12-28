@@ -154,7 +154,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
     if (oauthResult) {
       const mapped = OAUTH_MESSAGES[oauthResult] ?? { ok: false, text: `OAuth returned status: ${oauthResult}` };
       const rawProvider = params.get("provider");
-      const providerLabel = rawProvider === "gmail" ? "Gmail" : rawProvider === "google_drive" ? "Google Drive" : rawProvider === "notion" ? "Notion" : "OAuth";
+      const providerLabel = rawProvider === "gmail" ? "Gmail" : rawProvider === "google_drive" ? "Google Drive" : rawProvider === "notion" ? "Notion" : rawProvider === "github" ? "GitHub" : "OAuth";
       const frame = requestAnimationFrame(() => setOauthBanner({ ok: mapped.ok, text: `${providerLabel}: ${mapped.text}` }));
       params.delete("oauth");
       params.delete("provider");
@@ -438,6 +438,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
           const isOauthConfigured = entry.authMode === "oauth_pkce" && !!oauthInfo?.configured;
           const isOauthMissing = entry.authMode === "oauth_pkce" && !isOauthConfigured;
           const isNotionOauthReady = entry.id === "notion" && !!oauthInfo?.oauthConfigured;
+          const isGithubOauthReady = entry.id === "github" && !!oauthInfo?.oauthConfigured;
           const pillClass = connected ? "connected" : isOauthMissing ? "setup_required" : (isOauthConfigured || isNotionOauthReady) ? "ready" : matches.length ? "disconnected" : "disconnected";
           const pillLabel = connected ? "Connected" : isOauthMissing ? "Setup required" : (isOauthConfigured || isNotionOauthReady) ? "Ready" : matches.length ? `${matches.length} saved` : "Available";
 
@@ -471,6 +472,15 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
                     </a>
                     <button type="button" className="secondary-button" style={{ padding: "7px 10px", fontSize: 12 }} onClick={() => openConnectModal(entry)}>
                       Manual token
+                    </button>
+                  </>
+                ) : isGithubOauthReady && !connected ? (
+                  <>
+                    <a className="primary-button" style={{ padding: "7px 12px", fontSize: 12 }} href="/api/integrations/github">
+                      Connect GitHub
+                    </a>
+                    <button type="button" className="secondary-button" style={{ padding: "7px 10px", fontSize: 12 }} onClick={() => openConnectModal(entry)}>
+                      Manual PAT
                     </button>
                   </>
                 ) : (

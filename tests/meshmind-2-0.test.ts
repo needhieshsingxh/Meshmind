@@ -1,0 +1,90 @@
+import { describe, expect, it, vi, afterEach } from "vitest";
+vi.mock("server-only", () => ({}));
+import { PLATFORM_AGENTS } from "@/domain/platform-agents";
+import { AI_PROVIDERS, isAllowedInFreeOnlyMode } from "@/domain/ai-providers";
+import { chatWithFallback } from "@/server/ai-router";
+import { searchTavily } from "@/server/tavily";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
+
+describe("Meshmind 2.0 platform & multi-provider resilience", () => {
+  it("defines 12 unique executable platform-owned specialist agents", () => {
+    expect(PLATFORM_AGENTS.length).toBe(12);
+    const slugs = new Set(PLATFORM_AGENTS.map(a => a.slug));
+    expect(slugs.size).toBe(12);
+    for (const required of ["atlas", "scout", "forge", "nova", "kepler", "scribe", "pixel", "echo", "nexus", "logic", "sentinel", "veritas"]) {
+      expect(slugs.has(required)).toBe(true);
+    }
+    for (const agent of PLATFORM_AGENTS) {
+      expect(agent.capabilities.length).toBeGreaterThanOrEqual(1);
+      expect(agent.permissions.length).toBeGreaterThanOrEqual(1);
+      expect(agent.instructions.length).toBeGreaterThan(20);
+      expect(AI_PROVIDERS[agent.preferredProvider]).toBeDefined();
+    }
+  });
+
+  it("enforces Free-Only Mode by blocking non-:free OpenRouter models", () => {
+    expect(isAllowedInFreeOnlyMode("openrouter", "openai/gpt-4o")).toBe(false);
+    expect(isAllowedInFreeOnlyMode("openrouter", "liquid/lfm-3-1.7b:free")).toBe(true);
+    expect(isAllowedInFreeOnlyMode("groq", "openai/gpt-oss-20b")).toBe(true);
+    expect(isAllowedInFreeOnlyMode("cerebras", "gpt-oss-120b")).toBe(true);
+    expect(isAllowedInFreeOnlyMode("gemini", "gemini-3.5-flash-lite")).toBe(true);
+  });
+
+  it("automatically falls back from rate-limited Groq (429) to Cerebras (200)", async () => {
+    vi.stubEnv("GROQ_API_KEY", "test-groq-key-123456");
+    vi.stubEnv("CEREBRAS_API_KEY", "test-cerebras-key-123456");
+    vi.stubEnv("GEMINI_API_KEY", "");
+    vi.stubEnv("OPENROUTER_API_KEY", "");
+    vi.stubEnv("HUGGINGFACE_API_KEY", "");
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("api.groq.com")) {
+        return new Response(JSON.stringify({ error: { message: "rate_limit" } }), { status: 429 });
+      }
+      if (url.includes("api.cerebras.ai")) {
+        return new Response(
+          JSON.stringify({
+            choices: [{ message: { content: "Fallback succeeded cleanly." } }],
+            usage: { prompt_tokens: 12, completion_tokens: 5 },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("unexpected", { status: 500 });
+    });
+
+    const res = await chatWithFallback({
+      sessionId: null,
+      preferredProvider: "groq",
+      freeOnlyMode: true,
+      messages: [{ role: "user", content: "Hello" }],
+    });
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.provider).toBe("cerebras");
+    expect(res.text).toBe("Fallback succeeded cleanly.");
+    expect(res.fallbacks.length).toBe(1);
+    expect(res.fallbacks[0].from).toBe("groq");
+    expect(res.fallbacks[0].status).toBe(429);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("returns honest auth failure on Tavily HTTP 401 without fabricating citations", async () => {
+    vi.stubEnv("TAVILY_API_KEY", "tvly-invalid-key-123456");
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify({ detail: { error: "Unauthorized" } }), { status: 401 }),
+    );
+    const res = await searchTavily(null, "Indian legal tech market 2026");
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toBe("tavily_auth_failed");
+      expect(res.message).toContain("app.tavily.com");
+    }
+  });
+});
