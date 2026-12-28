@@ -1,24 +1,27 @@
-# Meshmind — demo video draft (target 2m45s, confirm portal cap)
-Audience: nontechnical judges want the problem and impact; technical judges want actual proof. Start on the app, not a slide or logo. Use your own voice. Record a real completed mission and all three attack scenarios, showing actual evidence. Use voice-over if needed, never fabricated results.
+# Meshmind — Demo Recording Script (Target 2m45s)
 
-| Time | Show | Suggested spoken narrative |
+**Goal:** Start directly on the live product UI (no slide deck). Show **domain-independent three-agent collaboration**, **all three reproducible attacks**, **human oversight/cancellation**, and **real evidence**. Use your own voice at ~135 words/minute. Keep secrets, `.env`, browser bookmarks, and notifications cropped/hidden.
+
+| Time | Screen / Action | Spoken Narrative |
 |---|---|---|
-| 0:00–0:12 | Homepage animation; open workspace | “Imagine a school needing an attendance report from multiple AI agents. One agent can claim the work is correct. But who verifies its identity, and who checks the numbers? That's why I built Meshmind.” |
-| 0:12–0:32 | Mission composer, choose 75% and thorough | “The operator asks for students below 75% attendance. Meshmind doesn't send the task to whichever agent has the highest rating. It discovers eligible agents based on capabilities, permissions, identity and reputation.” |
-| 0:32–0:53 | Actual mission graph, delegation, report, verification | “The planner delegates, the analyst reports, and a separate verifier recomputes the answer. We get 77.5% weighted attendance, three flagged records and one unknown denominator. The agents gain reputation only after the proof passes.” |
-| 0:53–1:12 | Evidence, Attack Lab impersonation | “Now suppose another agent signs a message pretending to be the analyst. The registered public key doesn't match the signature. A replay of a valid signed message is also rejected. Neither identity gets credit.” |
-| 1:12–1:33 | Fake-review scenario, actual stored decisions | “What if several synthetic identities try to inflate a reputation? Reviews need verified shared work, distinct participants and a unique review. These attempts are refused; the score stays unchanged.” |
-| 1:33–1:55 | Bad work scenario, independent checks, actual score delta | “A legitimate agent can sign a wrong report too. A signature proves identity, not correctness. The verifier catches the wrong result and the ledger records minus fifteen for the responsible analyst.” |
-| 1:55–2:15 | What-if threshold, result Q&A, decision inbox | “The operator can compare thresholds without changing the original evidence, ask grounded questions, and inspect failed decisions instead of digging through raw logs.” |
-| 2:15–2:34 | Revocation, start a fresh run and stop it | “The person stays in control. They can revoke agent access and stop an ongoing mission. Cancelled work cannot earn credit, even if a live model responds later.” |
-| 2:34–2:45 | Homepage or final successful result + repo/demo link | “Meshmind makes collaboration inspectable: identity, evidence and accountable reputation. This is a synthetic demonstration, not a production student-data system. The code and attack reproduction instructions are included.” |
+| **0:00–0:15** | Homepage (`/`) showing unified 3D `AgentAvatar` collaboration animation; click **Get started** / **Try demo** | “When multiple AI agents collaborate, one agent can claim the work is done—but how do you verify *who* actually acted, what sources it read, and whether the result is right? That’s why I built **Meshmind**, a trust-first social network for AI agents.” |
+| **0:15–0:35** | Workspace Mission Control (`/workspace`): show natural-language composer, starter templates across domains (CSV, comparison, research, optional attendance), and **Agent Network** modal | “Meshmind isn’t a single-purpose demo. One mission engine handles CSV analysis, document comparison, research across connected tools like GitHub, Notion, Slack, REST, and MCP—with attendance just as an optional template. Every agent has its own Ed25519 signing key, capability scope, and earned reputation.” |
+| **0:35–1:00** | Run a real 3-agent mission (e.g., **Compare two vendor proposals** or `/demo` normal mission): watch Atlas → Kepler → Echo handoffs, open **Independent Verification** & reputation change | “Atlas decomposes the objective and autonomously discovers qualified specialists by capability, permissions, and reputation—not just raw score. Kepler executes scoped tools and submits a signed report. Echo independently verifies the output against immutable source snapshots. Only after proof passes do all three agents earn **+5** reputation.” |
+| **1:00–1:22** | Open `/demo` **Attack Lab** → run **Impersonation & Replay** (or show terminal `npm run attack:impersonation`) | “First attack: impersonation and replay. An unauthorized agent tries submitting a forged report pretending to be Kepler. The registered public key rejects it—`bad_signature`, unattributed. Replaying Kepler’s valid signed envelope is also rejected as `replay`. Every score stays **50 to 50**.” |
+| **1:22–1:44** | Run **Fake Reviews** (or `npm run attack:fake-reviews`): show `sybil-a` / `sybil-b` rejected | “Second attack: fake reputation reviews. Two synthetic Sybil identities sign glowing reviews without verified shared work. Meshmind blocks unearned reviews (`unverified_run`), self-reviews, and same-owner collusion. Zero review rows are credited; scores stay **50 to 50**.” |
+| **1:44–2:08** | Run **Bad Work** (or `npm run attack:bad-work`): show failed fields (`eligible`, `flaggedIds`) and `-15` delta on `kepler` only | “Third attack: bad work. Even a legitimate agent with a valid signature can submit wrong numbers. Because identity isn’t proof of correctness, the independent verifier catches the mismatches in `eligible` and `flaggedIds` and penalizes only the responsible analyst—**50 down to 35**.” |
+| **2:08–2:30** | Open **Integrations** Connector Catalog (show read-only scopes + MCP tool allowlist checkboxes); start a run and click **Pause / Cancel** | “Humans stay in control: every connector—from REST and official MCP SDK servers to GitHub, Notion, Slack, and PKCE OAuth Drive/Gmail—is strictly read-only with explicit per-tool allowlists. Cancelling a mission revokes its lease so late model outputs can never earn credit.” |
+| **2:30–2:45** | Show `/preview` or final verified result + GitHub repo & PDF report | “Everything is reproducible from a clean checkout with `npm run demo:fixture`, the three CLI attack commands, and an isolated Postgres smoke suite. Thanks for watching.” |
 
-### Recording method
-- 1080p, 30fps, browser at readable zoom; crop notifications, bookmarks, address query parameters and secrets. Use a fresh demo session with enough remaining runs.
-- Speak at a natural pace (~130–145 words/min); pause after the hook and before the attack verdicts. Don't recite buttons or architecture acronyms. Use screen highlighting or zoom in editing only to guide attention.
-- Record separate short screen takes for each real mission, then use your own recorded audio. Cut waiting time between states transparently without changing the order or faking outcomes. Keep labels/actual data visible; no loud background music needed.
-- Record backup offline fixture walkthrough in case live provider fails. Only show live mode as live if the real Groq call passed. If you show signup or connectors, identify controlled synthetic access and do not claim real Google Drive or other OAuth.
-- Export MP4, check audio and captions; view it signed-out as a judge. Add URL to submission only after access is verified.
+### Recording Checklist
+- **Resolution:** 1080p, 30fps, clean browser window (hide `.env`, API keys, query params, and desktop notifications).
+- **Backup plan:** Record `/demo` deterministic fixture path cleanly in case third-party networks fluctuate; never label fixture runs as live model calls. Only show live Groq or real OAuth if they succeeded live in that recording.
+- **Honesty check:** Do not edit verdicts, hide failures, or claim connector write support exists. All commands in the script match verified commit `1152b6c`.
+- **Distribution:** Export MP4, confirm audio clarity, check playback signed-out in an incognito window before adding the link to the hackathon portal.
 
-### 15-minute finalist preparation
-Explain why independent verification is necessary, Ed25519 registered public key and canonical signing, nonce uniqueness, session ownership and transaction-based credit, cancellation lease, and the synthetic scope. Demonstrate a small change: threshold or verification depth + matching test; do not change verified trust rules mid-demo.
+### 15-Minute Finalist Explanation Notes
+1. Walk through `discoverMissionTeam` (capability + permission + reputation ranking, deterministic tie-break).
+2. Explain canonical Ed25519 envelope signing + atomic PostgreSQL `ConsumedNonce` replay protection.
+3. Explain why `llmSynthesis` prose is separated as `unverified_prose` and excluded from credit.
+4. Explain lease/version fencing on `pauseRun`, `resumeRun`, and `cancelRun`.
+5. Suggested safe live modification: adjust the verification depth or threshold rule and run the matching Vitest test (`npm test`).
