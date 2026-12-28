@@ -758,6 +758,11 @@ export function Workspace({ demoMode = false }: { demoMode?: boolean }) {
                       {run?.objective && <p className="muted mission-objective-lead">{run.objective}</p>}
                     </div>
                     <div className="workspace-actions">
+                      {demoMode && (
+                        <Link href="/workspace" className="secondary-button" style={{ padding: "9px 14px", fontSize: 13 }}>
+                          {t("Open Full Workspace", "पूरा वर्कस्पेस खोलें")} <ArrowUpRight size={15} />
+                        </Link>
+                      )}
                       {run && active(run.state) ? (
                         <>
                           {run.fixtureVersion === "mission-v1" && (

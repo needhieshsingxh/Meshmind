@@ -8,7 +8,7 @@ const externalAction=/\b(?:send|email|delete|publish|upload|contact|share|transf
 export function parseAttendanceCommand(value: string, fallback: number): {ok:true;threshold:number}|{ok:false;message:string} {
   const raw=value.trim();
   if (!raw || raw.length > 240) return {ok:false,message:"Enter a short attendance instruction."};
-  if (!/attendance|attend|उपस्थिति|हाज़िरी|हाजिरी/i.test(raw)||externalAction.test(raw)) return {ok:false,message:"Meshmind currently supports attendance analysis only."};
+  if (!/attendance|attend|उपस्थिति|हाज़िरी|हाजिरी/i.test(raw)||externalAction.test(raw)) return {ok:false,message:"This synthetic demo uses attendance analysis. Open the full workspace for general-purpose missions."};
   if(/\b(?:above|over|greater than|at least)\b|से अधिक|से ज्यादा|से ज़्यादा/i.test(raw))return {ok:false,message:"Use a below-threshold attendance instruction."};
   let text=raw.replace(/[०-९]/g,d=>String("०१२३४५६७८९".indexOf(d))).toLowerCase().replace(/\bone hundred\b/g,"100");
   text=text.replace(/\b(twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)[ -](one|two|three|four|five|six|seven|eight|nine)\b/g,(_,t:string,u:string)=>String(englishNumbers[t]+englishUnits[u]));

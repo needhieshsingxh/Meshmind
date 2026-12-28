@@ -1,6 +1,7 @@
 "use client";
 import { useEffect,useRef,useState } from "react";
-import { ArrowUpRight,Bookmark,Check,Mic,MicOff,Search,ShieldCheck,Trash2,HelpCircle } from "lucide-react";
+import Link from "next/link";
+import { ArrowUpRight,Bookmark,Check,Mic,MicOff,Search,ShieldCheck,Sparkles,Trash2,HelpCircle } from "lucide-react";
 import { z } from "zod";
 import { attendanceFixture,fixtureVersion } from "@/fixtures/attendance";
 import { parseAttendanceCommand,inspection,compareThresholds,answerVerifiedReport } from "@/domain/customer-tools";
@@ -93,8 +94,19 @@ export function MissionComposer({threshold,setThreshold,mode,setMode,depth,setDe
     if(writePresets(next)){setList(next);setMessage("Saved to this browser. No report or personal data stored.");}
     else setMessage("Browser storage is unavailable.");
   }
+  function runExampleMission(){
+    setMessage("");
+    setCommand("Analyze attendance below 75%");
+    setThreshold(75);
+    setMode("fixture");
+    onStart(75);
+  }
   return <section className="mission-composer" aria-label="Mission composer">
-    <div className="section-heading"><div><h2>{t("Assign a mission","मिशन सौंपें")}</h2><p>{t("Describe an attendance task or configure the threshold.","उपस्थिति का कार्य बताएं या सीमा चुनें।")}</p></div><span className="help-hint" title="Only attendance commands are currently supported. No raw text is sent to the model."><HelpCircle size={17}/></span></div>
+    <div className="section-heading"><div><h2>{t("Assign a demo mission","डेमो मिशन सौंपें")}</h2><p>{t("This synthetic demo uses attendance analysis. Open the full workspace for general-purpose missions.","यह सिंथेटिक डेमो उपस्थिति विश्लेषण का उपयोग करता है। सामान्य मिशनों के लिए पूरा वर्कस्पेस खोलें।")}</p></div><span className="help-hint" title="This synthetic demo uses attendance analysis. Open the full workspace for general-purpose missions."><HelpCircle size={17}/></span></div>
+    <div className="button-row" style={{marginBottom:12}}>
+      {demoMode && <button type="button" className="secondary-button" disabled={disabled||startBlocked} onClick={runExampleMission}><Sparkles size={15}/> {t("Try example mission (75% attendance)","उदाहरण मिशन चलाएँ (75% उपस्थिति)")}</button>}
+      {demoMode && <Link href="/workspace" className="primary-button" style={{padding:"9px 14px",fontSize:13}}>{t("Open Full Workspace","पूरा वर्कस्पेस खोलें")} <ArrowUpRight size={15}/></Link>}
+    </div>
     <div className="command-input"><textarea aria-label={t("Mission instruction","मिशन निर्देश")} maxLength={240} disabled={disabled} value={command} onChange={event=>setCommand(event.target.value)} placeholder={t("Analyze attendance below 75%…","75% से कम उपस्थिति का विश्लेषण करें…")}/><button type="button" title={t("Voice input","आवाज़ से निर्देश")} aria-label={t("Voice input","आवाज़ से निर्देश")} disabled={disabled||translating} className={"icon-button "+(listening?"voice-active":"")} onClick={voice}>{listening?<MicOff size={20}/>:<Mic size={20}/>}</button></div>
     {!voiceEnabled&&<div className="voice-controls"><label htmlFor="speech-language">Browser speech language</label><select id="speech-language" disabled={disabled||listening} value={speechLanguage} onChange={e=>setSpeechLanguage(e.target.value)}><option value="en-IN">English</option><option value="hi-IN">Hindi</option></select><small>Auto-detect and translate multilingual speech with the configured Groq voice provider.</small></div>}
     {voiceEnabled&&<p className="muted source-note">Voice: automatic multilingual translation · review before running.</p>}
