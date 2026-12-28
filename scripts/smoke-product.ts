@@ -11,6 +11,7 @@ async function call(path:string,method="GET",body?:object,cookie="",expected?:nu
 const rows=[{id:"S-001",attended:4,eligible:10},{id:"S-002",attended:8,eligible:10}];
 async function main(){
   const signup=await call("/api/session/product","POST",{action:"signup",email,password:pass},"",202);assert.equal(signup.data.pending,true);assert.equal(signup.cookie,"");
+  const rejected=await call("/api/session/product","POST",{action:"signup",email:"blocked@example.com",password:pass},"",400);assert.equal(rejected.data.error,"account_email_delivery_restricted");assert.equal(JSON.stringify(rejected.data).includes("private mock diagnostic"),false);
   await call("/api/session/product","POST",{action:"login",email:"unverified@example.com",password:pass},"",400);
   const login=await call("/api/session/product","POST",{action:"login",email,password:pass},"",200);const cookie=login.cookie;assert.ok(cookie);
   const session=await call("/api/session","GET",undefined,cookie,200);assert.equal(session.data.kind,"product");

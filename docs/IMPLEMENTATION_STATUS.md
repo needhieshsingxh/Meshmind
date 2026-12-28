@@ -97,3 +97,6 @@ Live Groq provider + durable model lease, persistent attack policy entry points/
 - Owner-side real Supabase verification/email delivery, actual Groq transcription/live inference, and actual chosen remote endpoint remain to test. No paid upgrades or external provider credentials used in local checks.
 
 Real Meshmind Supabase: additive migration 20261228032726 applied successfully; 3 columns and 2 validated constraints found, 4 existing runs preserved, 0 customer runs at verification time, and no anon/authenticated table grants in the private schema. Supabase advisor returned 11 informational RLS-enabled-without-policy findings, expected for this private server-only schema.
+
+### Signup follow-up
+Actual owner-observed POST /api/session/product returned HTTP 500 after 5.4s; no product-signup quota or Auth user was found in Supabase. Their later demo run was present and voice endpoint returned 200. Database connection timeout is a leading hypothesis, not yet proven. Connection acquisition window increased; safe diagnostics and specific provider errors added. The signup form is compact with password visibility control. User-side retest still required; confirmation remains mandatory. The Supabase default SMTP service sends only to approved team emails and is rate-limited; custom SMTP is required for broad real customer registration.

@@ -1,6 +1,7 @@
 import "server-only";
 import { NextRequest, NextResponse } from "next/server";
 import { ApiError, configuredOrigin } from "./config";
+import { storageDiagnostic } from "@/domain/diagnostics";
 import { isSameOrigin } from "@/domain/session-security";
 
 export const SESSION_COOKIE = "meshmind_session";
@@ -36,9 +37,11 @@ export async function readJson(request: NextRequest, maxBytes = 2048): Promise<u
 export function json(data: unknown, status = 200) {
   return NextResponse.json(data, { status, headers: { "Cache-Control": "no-store, private" } });
 }
-export function apiFailure(error: unknown) {
+export function apiFailure(error: unknown, operation = "request") {
   if (error instanceof ApiError) return json({ error: error.code, ...(process.env.NODE_ENV === "development" && error.configIssues ? { configIssues: error.configIssues } : {}) }, error.status);
   // Never print error details/request bodies/connection URLs/credentials.
-  console.error("Meshmind API: unexpected server error");
-  return json({ error: "server_error" }, 500);
+  const diagnostic=storageDiagnostic(error);
+  console.error("Meshmind API:",operation,diagnostic.codes.join(",")||"unclassified",diagnostic.timeout?"timeout":"");
+  return diagnostic.connection?json({error:"storage_unavailable"},503):json({ error: "server_error" }, 500);
 }
+

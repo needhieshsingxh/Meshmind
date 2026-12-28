@@ -9,9 +9,10 @@ export function db() {
   const url = process.env.DATABASE_URL;
   if (!url) throw new ApiError(503, "backend_not_configured");
   const adapter = new PrismaPg({
-    connectionString: url, max: 1, connectionTimeoutMillis: 5000, idleTimeoutMillis: 10000,
+    connectionString: url, max: 1, connectionTimeoutMillis: 15000, idleTimeoutMillis: 30000,
   });
-  const client = new PrismaClient({ adapter, transactionOptions: { maxWait: 5000, timeout: 10000 } });
+  const client = new PrismaClient({ adapter, transactionOptions: { maxWait: 15000, timeout: 15000 } });
   globalDb.meshmindDb = client;
   return client;
 }
+

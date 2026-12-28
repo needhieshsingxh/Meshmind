@@ -10,6 +10,7 @@ global.fetch=async function(input,options){
   const url=typeof input==="string"?input:input.url||input.href;
   if(url?.startsWith(origin)){
     const body=JSON.parse(options.body||"{}");
+    if(url.includes("/signup")&&body.email==="blocked@example.com")return Response.json({error_code:"email_address_not_authorized",msg:"private mock diagnostic"},{status:400});
     if(url.includes("/signup"))return Response.json({id:"4e3e0d01-77c1-4e5d-9552-af74e7ec82e9",email:body.email}, {status:200});
     if(url.includes("grant_type=password")){
       if(body.password!=="Strong-product-password-123")return Response.json({error:"wrong"},{status:400});

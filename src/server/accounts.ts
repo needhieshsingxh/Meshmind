@@ -6,24 +6,29 @@ import { constantTimeCode,newToken } from "@/domain/session-security";
 import { ApiError,requireBackendConfig } from "./config";
 import { db } from "./db";
 import { createGuest,createProductWorkspace } from "./sessions";
+import {authRejection,storageDiagnostic} from "@/domain/diagnostics";
 import {productAuthSettings,productAccountInput} from "@/domain/product";
 type Settings=NonNullable<ReturnType<typeof accountSettings>>;
 export const accountsAvailable=()=>!!accountSettings(process.env);
 async function provider(config:Pick<Settings,"url"|"publishable">,path:string,key:string,method:"POST"|"DELETE",body?:object) {
   try{
     const res=await fetch(config.url+"/auth/v1/"+path,{method,headers:{apikey:key,"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(8000)});
-    if(!res.ok){await res.body?.cancel();throw new ApiError(res.status===429?429:400,res.status===429?"account_quota_reached":"account_credentials_rejected");}
-    if(method==="DELETE"){await res.body?.cancel();return null;}
+    if(method==="DELETE"&&res.ok){await res.body?.cancel();return null;}
     const reader=res.body?.getReader();if(!reader)throw new Error("empty response");
     let size=0;const chunks:Uint8Array[]=[];
     try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>65536){await reader.cancel();throw new Error("large response");}chunks.push(value);}}
     finally{reader.releaseLock();}
-    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as unknown;
+    let data:unknown;
+    try{data=JSON.parse(Buffer.concat(chunks).toString("utf8"));}catch{if(res.ok)throw new Error("invalid provider response");}
+    if(!res.ok){const rejection=authRejection(res.status,data);console.warn("Meshmind Auth provider:",rejection.code,"HTTP",res.status);throw new ApiError(rejection.status,rejection.code);}
+    return data;
   }catch(err){if(err instanceof ApiError)throw err;throw new ApiError(503,"account_provider_unavailable");}
 }
 async function reserve(scope:string,max:number){
   const now=new Date(Math.floor(Date.now()/3600000)*3600000);
-  const rows=await db().$queryRaw<{counter:number}[]>`INSERT INTO "meshmind"."QuotaWindow" ("scope","windowAt","counter") VALUES (${scope},${now},1) ON CONFLICT ("scope","windowAt") DO UPDATE SET "counter"="QuotaWindow"."counter"+1 WHERE "QuotaWindow"."counter"<${max} RETURNING "counter"`;
+  let rows:{counter:number}[];
+  try{rows=await db().$queryRaw<{counter:number}[]>`INSERT INTO "meshmind"."QuotaWindow" ("scope","windowAt","counter") VALUES (${scope},${now},1) ON CONFLICT ("scope","windowAt") DO UPDATE SET "counter"="QuotaWindow"."counter"+1 WHERE "QuotaWindow"."counter"<${max} RETURNING "counter"`;}
+  catch(error){const diagnostic=storageDiagnostic(error);console.error("Meshmind Auth: account quota storage",diagnostic.codes.join(",")||"unclassified",diagnostic.timeout?"timeout":"");throw new ApiError(503,"account_storage_unavailable");}
   if(!rows.length)throw new ApiError(429,"account_quota_reached");
 }
 const userId=z.object({id:z.uuid()});

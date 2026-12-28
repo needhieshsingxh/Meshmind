@@ -16,5 +16,5 @@ export async function POST(req:NextRequest){
     const res=json({authenticated:true,kind:"product",expiresAt:session.expiresAt});
     res.cookies.set(SESSION_COOKIE,session.token,{httpOnly:true,secure:process.env.NODE_ENV==="production",sameSite:"lax",path:"/",expires:session.expiresAt});
     return res;
-  }catch(error){return apiFailure(error);}
+  }catch(error){return apiFailure(error,"product-auth");}
 }

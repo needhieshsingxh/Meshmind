@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { ArrowUpRight, Check, X, Network, FlaskConical, Users, History, Inbox, Database, ShieldCheck, Settings2, ChartNoAxesCombined, Download, Cable } from "lucide-react";
+import { ArrowUpRight, Eye, EyeOff, Check, X, Network, FlaskConical, Users, History, Inbox, Database, ShieldCheck, Settings2, ChartNoAxesCombined, Download, Cable } from "lucide-react";
 import { Brand } from "./brand";
 import { PreferenceControls,usePreferences } from "./preferences";
 import { AgentDirectory,DataQuality,Decisions,MissionComposer,ResultTools } from "./customer-tools";
@@ -24,7 +24,14 @@ const messages: Record<string, string> = {
   account_credentials_rejected:"Account or credentials not accepted. Check your email, confirmation and password.",
   product_account_not_configured:"Account sign-in requires the Supabase Auth URL and publishable key.",
   end_session_first:"Sign out of the current workspace before switching.",
-  account_provider_unavailable:"The account provider could not complete the request.",
+  account_provider_unavailable:"The authentication service is temporarily unavailable. Check your connection and try again.",
+  account_storage_unavailable:"Could not reach the account database. Try again in a moment; if it persists, check the server terminal for the account quota storage error.",
+  storage_unavailable:"The database connection timed out or was unavailable. Please try again.",
+  account_email_delivery_restricted:"This project cannot send confirmation emails to your address yet. Ask the owner to configure email delivery.",
+  account_email_unconfirmed:"Confirm your email using the link in your inbox, then sign in.",
+  account_signup_disabled:"New account registration is disabled in Supabase Auth. Ask the owner to enable email signup.",
+  account_password_rejected:"Use a stronger password with at least 12 characters.",
+
   account_quota_reached:"Account request limit reached; try again next hour.",
   backend_not_configured: "The persistent workspace is not configured yet. Set the server environment variables or inspect the read-only fixture.",
   invalid_access_code: "That demo access code is not valid.",
@@ -72,6 +79,7 @@ export function Workspace({demoMode=false}:{demoMode?:boolean}) {
   const [dataRows,setDataRows]=useState<AttendanceRow[]|null>(null);
   const [notice,setNotice]=useState("");
   const [password,setPassword]=useState("");
+  const [passwordVisible,setPasswordVisible]=useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [history, setHistory] = useState<RunSummary[]>([]);
   const [run, setRun] = useState<Run | null>(null);
@@ -149,7 +157,7 @@ export function Workspace({demoMode=false}:{demoMode?:boolean}) {
   }, [state, refreshLists, setFailure]);
 
   async function openGuest(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault(); setBusy(true); setError("");setNotice("");
+    event.preventDefault(); setBusy(true); setError("");setNotice("");setPasswordVisible(false);
     try {
       if(demoMode){await request("/api/session",{method:"POST",body:{accessCode}});setSessionKind("demo");}
       else{const result=await request<{pending?:boolean}>("/api/session/product",{method:"POST",body:{action:entry,email,password}});
@@ -229,14 +237,14 @@ export function Workspace({demoMode=false}:{demoMode?:boolean}) {
   return <>
     <header className="site-header app-bar"><Brand/><nav aria-label="Workspace navigation">{demoMode?<Link href="/preview">{t("Fixture preview","नमूना डेटा")}</Link>:<Link href="/">{t("Home","होम")}</Link>}<PreferenceControls/>{session === "active" && <>{demoMode&&<button onClick={resetJudge} disabled={busy||hasActive}>Reset demo</button>}<button onClick={logout} disabled={busy}>{demoMode?t("End session","सत्र समाप्त करें"):t("Sign out","साइन आउट")}</button></>}</nav></header>
     <main className={"workspace-page "+(session==="active"?"workspace-shell":"")}>
-      {session === "loading" ? <p aria-live="polite">Checking workspace…</p> : session === "guest" ? <section className="guest-panel">
+      {session === "loading" ? <p aria-live="polite">Checking workspace…</p> : session === "guest" ? <section className={"guest-panel "+(!demoMode?"account-panel":"")}>
         <p className="eyebrow">{demoMode?"Judge sandbox":"Your private workspace"}</p><h1>{demoMode?"Explore Meshmind.":entry==="signup"?"Create your account.":"Welcome back."}</h1>
         <p className="intro">{demoMode?"Run the sample mission, inspect verified work and test the security defenses without your own data.":entry==="signup"?"Get a private workspace for your attendance data, agents and verified reports.":"Sign in to access your attendance missions and agent network."}</p>
         {sessionKind&&sessionKind!==(demoMode?"demo":"product")?<><p className="muted">You are currently in the {sessionKind==="demo"?"judge demo":"private workspace"}. Sign out before switching; the existing workspace history will be retained.</p><div className="hero-actions"><button className="primary-button" disabled={busy} onClick={logout}>Sign out and continue</button><Link className="secondary-button" href={demoMode?"/workspace":"/demo"}>Return to current workspace</Link></div></>:<>
-        {!demoMode&&<div className="entry-tabs">{(["signup","login"] as const).map(item=><button key={item} type="button" aria-pressed={entry===item} className={entry===item?"active-entry":""} onClick={()=>{setEntry(item);setPassword("");setError("");setNotice("");}}>{item==="signup"?"Create account":"Sign in"}</button>)}</div>}
+        {!demoMode&&<div className="entry-tabs">{(["signup","login"] as const).map(item=><button key={item} type="button" aria-pressed={entry===item} className={entry===item?"active-entry":""} onClick={()=>{setEntry(item);setPassword("");setPasswordVisible(false);setError("");setNotice("");}}>{item==="signup"?"Create account":"Sign in"}</button>)}</div>}
         {!demoMode&&!accountEnabled&&<p className="muted">Email accounts require the project’s Supabase Auth URL and publishable key. Ask the owner to finish setup.</p>}
         <form onSubmit={openGuest}>
-          {!demoMode&&<><label htmlFor="email">Email address</label><input id="email" required type="email" maxLength={254} autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/><label htmlFor="account-password">Password</label><input id="account-password" required type="password" minLength={12} maxLength={128} autoComplete={entry==="signup"?"new-password":"current-password"} value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 12 characters"/></>}
+          {!demoMode&&<><label htmlFor="email">Email address</label><input id="email" required type="email" maxLength={254} autoComplete="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/><label htmlFor="account-password">Password</label><div className="password-field"><input id="account-password" required type={passwordVisible?"text":"password"} minLength={12} maxLength={128} autoComplete={entry==="signup"?"new-password":"current-password"} value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 12 characters"/><button className="icon-button" type="button" aria-label={passwordVisible?"Hide password":"Show password"} onClick={()=>setPasswordVisible(value=>!value)}>{passwordVisible?<EyeOff size={18}/>:<Eye size={18}/>}</button></div></>}
           {demoMode&&!publicDemo&&<><label htmlFor="access-code">Judge access code</label><input id="access-code" type="password" autoComplete="off" required maxLength={256} value={accessCode} onChange={e=>setAccessCode(e.target.value)}/></>}
           <button className="primary-button" disabled={busy||!demoMode&&!accountEnabled}>{busy?"Opening…":demoMode?"Launch demo":entry==="signup"?"Create account":"Sign in"} <ArrowUpRight size={16}/></button>
         </form></>}

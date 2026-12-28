@@ -29,7 +29,7 @@ if (!config.ok) {
     process.exitCode=1;
   }
   if (process.argv.includes("--connect")) {
-    const client = new Client({ connectionString: config.data.databaseUrl, connectionTimeoutMillis: 5000, query_timeout: 5000 });
+    const client = new Client({ connectionString: config.data.databaseUrl, connectionTimeoutMillis: 15000, query_timeout: 10000 });
     async function check() {
       try {
         await client.connect();

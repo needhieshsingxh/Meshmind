@@ -248,3 +248,21 @@ button { cursor: pointer; }button:disabled { cursor: not-allowed; opacity: .5; }
 .connector-tools>div{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 0;border-bottom:1px solid var(--line)}
 .connector-tools>div span{flex:1;color:var(--muted);font-size:.8rem}
 .source-note a,.product-source a{color:var(--signal)}
+
+/* Compact, focused real account entry. Keep the demo style separate. */
+.account-panel{max-width:470px;margin:clamp(14px,3vh,32px) auto 0;padding:28px clamp(18px,3vw,32px);border:1px solid var(--line);border-radius:12px;background:var(--surface)}
+.account-panel h1{font-size:clamp(30px,4vw,42px);line-height:1.12;letter-spacing:-.035em;margin:8px 0 10px}
+.account-panel .intro{font-size:15px;line-height:1.55;margin-bottom:16px}
+.account-panel .entry-tabs{display:flex;margin:15px 0;gap:4px;padding:4px;background:var(--canvas);border:1px solid var(--line);border-radius:7px}
+.account-panel .entry-tabs button{flex:1;padding:9px;border:1px solid transparent;border-radius:4px;font-size:13px}
+.account-panel .entry-tabs .active-entry{background:var(--surface);border-color:var(--line);color:var(--text)}
+.account-panel form{gap:8px;margin-bottom:14px;max-width:none}
+.account-panel form label{margin-top:5px}
+.account-panel form input{padding:12px;background:var(--canvas)}
+.account-panel .primary-button{margin-top:8px}
+.account-panel .password-field{position:relative}
+.account-panel .password-field input{padding-right:45px}
+.account-panel .password-field button{position:absolute;right:5px;top:50%;transform:translateY(-50%);border:0;background:transparent;color:var(--muted);padding:6px}
+.account-panel .guest-error{margin:12px 0;font-size:13px}
+.account-panel .text-link{font-size:13px}
+@media(max-width:500px){.account-panel{margin:8px auto 0;padding:20px 17px}}
