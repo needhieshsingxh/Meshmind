@@ -213,6 +213,71 @@ async function main() {
     assert.equal((await call(`/api/saved-missions/${savedId}`, "DELETE", undefined, cookieA)).status, 200);
     assert.equal((await call(`/api/saved-missions/${(dup.data.savedMission as { id: string }).id}`, "DELETE", undefined, cookieA)).status, 200);
     console.log("PASS: saved missions CRUD & cross-account isolation.");
+
+    // 10. Regression: deterministic mode must reject selected connections (never silently skip them!)
+    const tempConn = await call("/api/connections", "POST", {
+      name: "Reject Skip Test", kind: "api", url: "https://api.example.com/data",
+      permissions: ["read"], authorizedForMissions: true, consent: true,
+    }, cookieA);
+    assert.equal(tempConn.status, 201);
+    const tempConnId = (tempConn.data.connection as { id: string }).id;
+    // Explicit per-tool allowlist update via PATCH
+    const allowPatch = await call(`/api/connections/${tempConnId}`, "PATCH", { allowedTools: ["get_docs"] }, cookieA);
+    assert.equal(allowPatch.status, 200);
+    const skipAttempt = await call("/api/missions", "POST", {
+      objective: "Research connected docs",
+      missionType: "research",
+      documents: [],
+      connectionIds: [tempConnId],
+      mode: "fixture",
+    }, cookieA);
+    assert.equal(skipAttempt.status, 400);
+    assert.equal(skipAttempt.data.error, "connections_require_live_mode");
+    assert.equal((await call(`/api/connections/${tempConnId}`, "DELETE", undefined, cookieA)).status, 200);
+    console.log("PASS: deterministic mode refuses to skip external connections + explicit tool allowlist PATCH.");
+
+    // 11. Concurrency, pause/resume version bumping & cancel regression checks
+    const cForm = new FormData();
+    cForm.append("file", new File(["id,val\nA,10\nB,20"], "race.csv", { type: "text/csv" }));
+    const raceDoc = (await call("/api/missions/parse", "POST", cForm, cookieA)).data.document;
+    const raceRunRes = await call("/api/missions", "POST", {
+      objective: "Analyze race dataset",
+      missionType: "data_analysis",
+      documents: [raceDoc],
+      executionMode: "balanced",
+      mode: "fixture",
+    }, cookieA);
+    assert.equal(raceRunRes.status, 201);
+    let raceRun = raceRunRes.data.run as { id: string; version: number; state: string };
+    // Concurrent step requests on identical version -> exactly one 200 and one 409!
+    const [r1, r2] = await Promise.all([
+      call(`/api/runs/${raceRun.id}/step`, "POST", { version: raceRun.version }, cookieA),
+      call(`/api/runs/${raceRun.id}/step`, "POST", { version: raceRun.version }, cookieA),
+    ]);
+    assert.deepEqual([r1.status, r2.status].sort(), [200, 409]);
+    raceRun = (r1.status === 200 ? r1.data.run : r2.data.run) as typeof raceRun;
+    const staleVersion = raceRun.version;
+    // Pause bumps version; resume bumps version again so stale pre-pause version MUST fail with 409!
+    const pRes = await call(`/api/runs/${raceRun.id}/pause`, "POST", { action: "pause" }, cookieA);
+    assert.equal(pRes.status, 200);
+    assert.ok((pRes.data.run as { version: number }).version > staleVersion);
+    const resRes = await call(`/api/runs/${raceRun.id}/pause`, "POST", { action: "resume" }, cookieA);
+    assert.equal(resRes.status, 200);
+    assert.equal((await call(`/api/runs/${raceRun.id}/step`, "POST", { version: staleVersion }, cookieA)).status, 409);
+    // Cancel terminates run and blocks future steps with zero credit
+    const cancelRes = await call(`/api/runs/${raceRun.id}/cancel`, "POST", {}, cookieA);
+    assert.equal(cancelRes.status, 200);
+    const cancelledRun = cancelRes.data.run as { version: number; state: string; reputation: unknown[] };
+    assert.equal(cancelledRun.state, "CANCELLED");
+    assert.equal(cancelledRun.reputation.length, 0);
+    assert.equal((await call(`/api/runs/${raceRun.id}/step`, "POST", { version: cancelledRun.version }, cookieA)).status, 409);
+    console.log("PASS: concurrent step [200/409], pause/resume version invalidation, and cancel race safety.");
+
+    // 12. Google Drive honest unavailable check
+    const connGet = await call("/api/connections", "GET", undefined, cookieA);
+    const gdrive = (connGet.data.oauth as { provider: string; available: boolean }[]).find(p => p.provider === "google_drive");
+    assert.equal(gdrive?.available, false);
+    console.log("PASS: Google Drive honestly reported unavailable.");
   } finally {
     for (const c of [cookieA, cookieB]) {
       if (c) await call("/api/session/logout", "POST", {}, c).catch(() => undefined);

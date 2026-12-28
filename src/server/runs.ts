@@ -500,6 +500,7 @@ export async function createGeneralMission(sessionId: string, raw: GeneralMissio
     deliverableFormat: input.deliverableFormat,
     documents: input.documents,
     connectionIds: input.connectionIds,
+    mode: input.mode,
     approvalRequired: input.approvalRequired,
   });
   if (!planned.ok) {
@@ -623,20 +624,27 @@ async function acquireLiveLease(tx: Prisma.TransactionClient, run: Run): Promise
   return { kind: "legacy", id, threshold: run.threshold, version: run.version + 1, config, rows: runRows(run) };
 }
 
+function digestDocuments(docs: readonly MissionDocument[]): string {
+  return createHash("sha256")
+    .update(JSON.stringify(docs.map(d => ({ id: d.id, name: d.name, kind: d.kind, byteSize: d.byteSize, text: d.text ?? "", rows: d.rows ?? [] }))))
+    .digest("hex");
+}
+
 async function finishLiveLegacy(sessionId: string, runId: string, lease: LegacyLease, result: LiveResult) {
   await db().$transaction(async tx => {
     await lockActiveSession(tx, sessionId);
     const run = await tx.run.findFirst({ where: { id: runId, sessionId } });
-    if (!run || run.state !== "ANALYZING" || run.version !== lease.version || run.leaseId !== lease.id) return;
+    // Pause, cancel, version change, or lease revocation wins — discard late model output.
+    if (!run || run.state !== "ANALYZING" || run.pausedAt !== null || run.version !== lease.version || run.leaseId !== lease.id) return;
     const expired = !run.leaseUntil || run.leaseUntil <= new Date();
     if (expired || !result.ok) {
       await logEvent(tx, run, { kind: "provider_failure", accepted: false, reason: expired ? "Inference lease expired" : !result.ok ? result.reason : "provider_failure" });
-      await tx.run.update({ where: { id: run.id }, data: { state: "FAILED", version: { increment: 1 }, leaseId: null, leaseUntil: null } });
+      await tx.run.updateMany({ where: { id: run.id, version: lease.version, leaseId: lease.id }, data: { state: "FAILED", version: { increment: 1 }, leaseId: null, leaseUntil: null } });
       return;
     }
     await signedAction(tx, run, "ANALYST", "attendance:read", "submit_report", result.report, "Live Groq analyst returned signed structured report");
     await logEvent(tx, run, { kind: "inference_finished", accepted: true, reason: "Structured model output validated; independent verification pending", evidence: { model: result.model, durationMs: result.durationMs } });
-    await tx.run.update({ where: { id: run.id }, data: { state: "VERIFYING", report: result.report, version: { increment: 1 }, leaseId: null, leaseUntil: null } });
+    await tx.run.updateMany({ where: { id: run.id, version: lease.version, leaseId: lease.id }, data: { state: "VERIFYING", report: result.report, version: { increment: 1 }, leaseId: null, leaseUntil: null } });
   });
 }
 
@@ -645,43 +653,60 @@ async function finishLiveGeneral(
   runId: string,
   lease: GeneralLease,
   artifact: MissionArtifact | null,
+  sourceSnapshots: readonly MissionDocument[],
   tokenUsage: Prisma.InputJsonValue | null,
   failureReason?: string,
 ) {
   await db().$transaction(async tx => {
     await lockActiveSession(tx, sessionId);
     const run = await tx.run.findFirst({ where: { id: runId, sessionId } });
-    if (!run || run.state !== "ANALYZING" || run.version !== lease.version || run.leaseId !== lease.id) return;
+    // Pause, cancel, version change, or cleared lease invalidates late inference output!
+    if (!run || run.state !== "ANALYZING" || run.pausedAt !== null || run.version !== lease.version || run.leaseId !== lease.id) return;
     const expired = !run.leaseUntil || run.leaseUntil <= new Date();
     if (expired || !artifact) {
       await logEvent(tx, run, { kind: "provider_failure", accepted: false, reason: expired ? "Inference lease expired" : (failureReason ?? "provider_failure") });
-      await tx.run.update({ where: { id: run.id }, data: { state: "FAILED", version: { increment: 1 }, leaseId: null, leaseUntil: null } });
+      await tx.run.updateMany({
+        where: { id: run.id, version: lease.version, leaseId: lease.id },
+        data: { state: "FAILED", version: { increment: 1 }, leaseId: null, leaseUntil: null },
+      });
       return;
     }
+    const sourceSnapshotDigest = sourceSnapshots.length ? digestDocuments(sourceSnapshots) : undefined;
+    const persistedArtifact: MissionArtifact = {
+      ...artifact,
+      ...(sourceSnapshotDigest ? { sourceSnapshotDigest } : {}),
+    };
     await signedAction(
       tx,
       run,
       "ANALYST",
       lease.plan.specialistPermission,
       "submit_report",
-      { inputDigest: lease.plan.inputDigest, missionType: artifact.missionType, summary: artifact.summary.slice(0, 400), toolCount: artifact.toolTrace.length },
-      "Live Groq tool-calling specialist signed mission artifact",
+      {
+        inputDigest: lease.plan.inputDigest,
+        missionType: persistedArtifact.missionType,
+        summary: persistedArtifact.summary.slice(0, 400),
+        toolCount: persistedArtifact.toolTrace.length,
+        ...(sourceSnapshotDigest ? { sourceSnapshotDigest } : {}),
+      },
+      "Live Groq tool-calling specialist signed mission artifact (LLM prose marked unverified)",
     );
     await logEvent(tx, run, {
       kind: "inference_finished",
       accepted: true,
-      reason: `Groq tool loop completed (${lease.model}); independent verification pending`,
-      evidence: { model: lease.model, usage: tokenUsage },
+      reason: `Groq tool loop completed (${lease.model}); independent verification of deterministic facts pending`,
+      evidence: { model: lease.model, usage: tokenUsage, sourceSnapshotCount: sourceSnapshots.length, proseStatus: persistedArtifact.llmSynthesis ? "unverified_prose" : "none" },
     });
-    const updatedPlan: MissionPlan = {
+    const updatedPlan = {
       ...lease.plan,
+      ...(sourceSnapshots.length ? { sourceSnapshots, sourceSnapshotDigest } : {}),
       steps: lease.plan.steps.map(s => (s.id === "step-execute" || s.id === "step-fetch" ? { ...s, status: "completed" as const } : s)),
     };
-    await tx.run.update({
-      where: { id: run.id },
+    await tx.run.updateMany({
+      where: { id: run.id, version: lease.version, leaseId: lease.id, pausedAt: null },
       data: {
         state: "VERIFYING",
-        artifact: artifact as unknown as Prisma.InputJsonValue,
+        artifact: persistedArtifact as unknown as Prisma.InputJsonValue,
         missionPlan: updatedPlan as unknown as Prisma.InputJsonValue,
         ...(tokenUsage ? { tokenUsage } : {}),
         version: { increment: 1 },
@@ -761,7 +786,14 @@ async function advanceGeneralStep(sessionId: string, run: Run, expectedVersion: 
         }
         if (fresh.mode === "live") {
           if (fresh.leaseId && fresh.leaseUntil && fresh.leaseUntil > new Date()) throw new ApiError(409, "run_busy");
-          const resolved = await resolveEffectiveGroq(sessionId);
+          if (fresh.leaseId && (!fresh.leaseUntil || fresh.leaseUntil <= new Date())) {
+            // Expired lease MUST fail cleanly instead of silently issuing duplicate live requests.
+            await logEvent(tx, fresh, { kind: "provider_failure", accepted: false, reason: "Execution lease expired; no automatic duplicate request" });
+            await tx.run.update({ where: { id: fresh.id }, data: { state: "FAILED", version: { increment: 1 }, leaseId: null, leaseUntil: null } });
+            return null;
+          }
+          // Pass transaction client `tx` to avoid pool deadlock when Postgres max connections = 1!
+          const resolved = await resolveEffectiveGroq(sessionId, tx);
           if (!resolved) {
             await logEvent(tx, fresh, { kind: "provider_failure", accepted: false, reason: "No Groq API key configured for live tool calling" });
             await tx.run.update({ where: { id: fresh.id }, data: { state: "FAILED", version: { increment: 1 } } });
@@ -826,7 +858,16 @@ async function advanceGeneralStep(sessionId: string, run: Run, expectedVersion: 
       case "VERIFYING": {
         const artifact = fresh.artifact as unknown as MissionArtifact;
         const depth = fresh.depth === "thorough" ? "thorough" : "standard";
-        const verification = verifyMissionArtifact(plan, documents, artifact, depth, fresh.threshold);
+        const planRecord = fresh.missionPlan as unknown as (MissionPlan & { sourceSnapshots?: unknown; sourceSnapshotDigest?: string });
+        let allDocuments: MissionDocument[] = [...documents];
+        if (planRecord.sourceSnapshots !== undefined) {
+          const parsedSnaps = z.array(missionDocumentSchema).safeParse(planRecord.sourceSnapshots);
+          if (!parsedSnaps.success || digestDocuments(parsedSnaps.data) !== planRecord.sourceSnapshotDigest) {
+            throw new ApiError(409, "source_integrity_failed");
+          }
+          allDocuments = [...allDocuments, ...parsedSnaps.data];
+        }
+        const verification = verifyMissionArtifact(plan, allDocuments, artifact, depth, fresh.threshold);
         await signedAction(
           tx,
           fresh,
@@ -889,13 +930,49 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
     if (lease) {
       // Execute authorized connections + real Groq tool-calling loop OUTSIDE any DB transaction!
       const docs = [...lease.documents];
+      const fetchedSnapshots: MissionDocument[] = [];
       const budget = executionBudgets[lease.input.executionMode];
-      const baseArtifact = executeDeterministicMission(lease.plan, lease.input, docs);
       const isCancelled = async () => {
-        const cur = await db().run.findFirst({ where: { id: runId, sessionId }, select: { state: true, version: true, leaseId: true } });
-        return !cur || cur.state !== "ANALYZING" || cur.version !== lease.version || cur.leaseId !== lease.id;
+        const cur = await db().run.findFirst({
+          where: { id: runId, sessionId },
+          select: { state: true, version: true, leaseId: true, pausedAt: true, leaseUntil: true },
+        });
+        return (
+          !cur ||
+          cur.state !== "ANALYZING" ||
+          cur.pausedAt !== null ||
+          cur.version !== lease.version ||
+          cur.leaseId !== lease.id ||
+          !cur.leaseUntil ||
+          cur.leaseUntil <= new Date()
+        );
       };
 
+      // Connection-only or hybrid missions genuinely fetch all explicitly authorized sources BEFORE computing & verifying!
+      for (const connId of lease.input.connectionIds) {
+        if (await isCancelled()) {
+          await finishLiveGeneral(sessionId, runId, lease, null, fetchedSnapshots, null, "cancelled");
+          return getRun(sessionId, runId);
+        }
+        try {
+          const res = await executeAuthorizedConnectionRead(sessionId, connId, lease.input.connectionIds);
+          const snap: MissionDocument = {
+            id: `conn-${connId}`,
+            name: res.sourceName.slice(0, 120),
+            kind: "txt",
+            byteSize: new TextEncoder().encode(res.text).byteLength,
+            text: res.text.slice(0, 32_000),
+            sourceLabel: `connection-snapshot:${createHash("sha256").update(res.text).digest("hex").slice(0, 16)}`,
+          };
+          fetchedSnapshots.push(snap);
+          docs.push(snap);
+        } catch {
+          await finishLiveGeneral(sessionId, runId, lease, null, fetchedSnapshots, null, "connection_read_failed");
+          return getRun(sessionId, runId);
+        }
+      }
+
+      const baseArtifact = executeDeterministicMission(lease.plan, lease.input, docs);
       const contextSummary = docs.map(d => `[${d.name} (${d.kind})]: ${(d.text ?? "").slice(0, 1200)}`).join("\n---\n") || "Authorized connection mission";
       const loopResult = await runGroqToolLoop({
         apiKey: lease.apiKey,
@@ -913,10 +990,23 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
         executeTool: async (name: ToolName, args: Record<string, unknown>) => {
           if (name === "read_authorized_connection") {
             const connId = String(args.connectionId ?? "");
+            const existingSnap = fetchedSnapshots.find(s => s.id === `conn-${connId}`);
+            if (existingSnap) {
+              return { source: existingSnap.name, content: (existingSnap.text ?? "").slice(0, 6_000), snapshot: true };
+            }
             const toolName = typeof args.toolName === "string" ? args.toolName : undefined;
             const res = await executeAuthorizedConnectionRead(sessionId, connId, lease.input.connectionIds, { toolName });
-            docs.push({ id: connId, name: res.sourceName, kind: "txt", byteSize: res.text.length, text: res.text });
-            return { source: res.sourceName, content: res.text.slice(0, 6_000) };
+            const snap: MissionDocument = {
+              id: `conn-${connId}-${randomUUID().slice(0, 6)}`,
+              name: res.sourceName.slice(0, 120),
+              kind: "txt",
+              byteSize: new TextEncoder().encode(res.text).byteLength,
+              text: res.text.slice(0, 32_000),
+              sourceLabel: `connection-snapshot:${createHash("sha256").update(res.text).digest("hex").slice(0, 16)}`,
+            };
+            fetchedSnapshots.push(snap);
+            docs.push(snap);
+            return { source: snap.name, content: (snap.text ?? "").slice(0, 6_000) };
           }
           return runDeterministicTool(name, args, docs, lease.input.threshold ?? 75, {
             column: lease.input.whatIfColumn,
@@ -926,21 +1016,28 @@ export async function advanceRun(sessionId: string, runId: string, expectedVersi
       });
 
       if (!loopResult.ok) {
-        await finishLiveGeneral(sessionId, runId, lease, null, null, loopResult.reason);
+        await finishLiveGeneral(sessionId, runId, lease, null, fetchedSnapshots, null, loopResult.reason);
       } else {
+        // Keep deterministic facts strictly separate from unverified LLM-generated synthesis prose!
+        const recomputed = executeDeterministicMission(lease.plan, lease.input, docs);
         const mergedArtifact: MissionArtifact = {
-          ...baseArtifact,
+          ...recomputed,
           executionMode: "groq_tools",
           model: loopResult.model,
-          summary: loopResult.summary,
-          highlights: loopResult.highlights.length ? loopResult.highlights : baseArtifact.highlights,
+          llmSynthesis: {
+            summary: loopResult.summary,
+            highlights: loopResult.highlights,
+            model: loopResult.model,
+            status: "unverified_prose",
+            note: "Model-generated synthesis is excluded from independent verification and reputation credit.",
+          },
           toolTrace: [
             ...loopResult.trace.map(t => ({ tool: t.tool, summary: t.summary, ok: t.ok })),
             ...baseArtifact.toolTrace,
           ],
           sourceNames: [...new Set(docs.map(d => d.name))],
         };
-        await finishLiveGeneral(sessionId, runId, lease, mergedArtifact, loopResult.usage as unknown as Prisma.InputJsonValue);
+        await finishLiveGeneral(sessionId, runId, lease, mergedArtifact, fetchedSnapshots, loopResult.usage as unknown as Prisma.InputJsonValue);
       }
     }
     return getRun(sessionId, runId);
@@ -1045,8 +1142,17 @@ export async function pauseRun(sessionId: string, runId: string) {
     if (!run) throw new ApiError(404, "run_not_found");
     if (!activeStates.includes(run.state)) throw new ApiError(409, "terminal_run");
     if (!run.pausedAt) {
-      await tx.run.update({ where: { id: runId }, data: { pausedAt: new Date() } });
-      await logEvent(tx, run, { kind: "mission_paused", accepted: true, reason: "Paused by user; execution suspended" });
+      const hadLease = !!run.leaseId;
+      // Bump version and clear any active lease so in-flight model completions are discarded!
+      await tx.run.update({
+        where: { id: runId },
+        data: { pausedAt: new Date(), version: { increment: 1 }, leaseId: null, leaseUntil: null },
+      });
+      await logEvent(tx, run, {
+        kind: "mission_paused",
+        accepted: true,
+        reason: hadLease ? "Paused by user; active execution lease revoked" : "Paused by user; execution suspended",
+      });
     }
   });
   return getRun(sessionId, runId);
@@ -1059,7 +1165,8 @@ export async function resumeRun(sessionId: string, runId: string) {
     if (!run) throw new ApiError(404, "run_not_found");
     if (!activeStates.includes(run.state)) throw new ApiError(409, "terminal_run");
     if (run.pausedAt) {
-      await tx.run.update({ where: { id: runId }, data: { pausedAt: null } });
+      // Bump version atomically so any stale pre-pause step request receives 409 stale_version.
+      await tx.run.update({ where: { id: runId }, data: { pausedAt: null, version: { increment: 1 } } });
       await logEvent(tx, run, { kind: "mission_resumed", accepted: true, reason: "Resumed by user" });
     }
   });

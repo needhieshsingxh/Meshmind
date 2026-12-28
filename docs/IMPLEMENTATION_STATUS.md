@@ -23,14 +23,14 @@ Date: 28 December 2026.
 ## Observed Test Results (28 Dec 2026)
 - `npx tsc --noEmit`: PASS (0 errors).
 - `npm run lint` (ESLint 10): PASS (0 errors, 0 warnings).
-- `npm test` (Vitest): **16/16 test files, 67/67 tests PASS**.
+- `npm test` (Vitest): **17/17 test files, 73/73 tests PASS** (including `tests/audit-regressions.test.ts` covering all 9 audit items).
 - `npm run build` (Next.js 16.5.3 Turbopack): PASS (34 routes compiled cleanly).
 - `npm run db:validate`: PASS.
 - `npm run demo:fixture`: PASS.
 - `npm run attack:impersonation`: PASS.
 - `npm run attack:fake-reviews`: PASS.
 - `npm run attack:bad-work`: PASS.
-- `bash scripts/smoke-product-local.sh` (all 6 SQL migrations + `test:backend` + `test:integrations` + `smoke-product.ts` + `smoke-general.ts`): **PASS (exit 0)**.
+- `bash scripts/smoke-product-local.sh` (all 6 SQL migrations + `test:backend` + `test:integrations` + `smoke-product.ts` + `smoke-general.ts` + `smoke-leases.ts`): **PASS (exit 0)**.
 - SSR HTTP & header verification against isolated local server (`127.0.0.1:3102`): `/`, `/preview`, `/demo`, `/workspace`, `/auth/confirmed` all HTTP 200; security headers present; all 6 `AgentAvatar` characters rendered.
 - Automated Chrome screenshot QA: **Blocked / not run** in this session (`DevToolsActivePort` / port `9222` remote debugging not enabled on host Chrome). Recommend running visual desktop/mobile/theme pass manually after `npm run dev`.
 - `npm audit --omit=dev` (post-install of `@modelcontextprotocol/sdk@1.32.3` and `unpdf@3.1.0`): **0 vulnerabilities**.

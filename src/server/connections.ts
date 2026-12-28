@@ -28,6 +28,7 @@ export const updateConnectionSchema = z.object({
   enabled: z.boolean().optional(),
   authorizedForMissions: z.boolean().optional(),
   permissions: z.array(z.enum(["read", "list_tools", "read_resources", "call_readonly_tools"])).min(1).max(4).optional(),
+  allowedTools: z.array(z.string().regex(/^[A-Za-z0-9_.-]{1,128}$/)).max(30).optional(),
   token: z.string().regex(/^[\x21-\x7e]{1,1024}$/).nullable().optional(),
 }).strict();
 
@@ -68,18 +69,21 @@ function safeConnectionDto(row: {
 export type ConnectionDto = ReturnType<typeof safeConnectionDto>;
 
 export function googleDriveOAuthStatus(env: Record<string, string | undefined> = process.env) {
-  const clientId = env.GOOGLE_OAUTH_CLIENT_ID?.trim();
-  const secret = env.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
-  const redirect = env.GOOGLE_OAUTH_REDIRECT_URI?.trim();
-  const configured = !!(clientId && secret && redirect);
+  const credentialsPresent = !!(
+    env.GOOGLE_OAUTH_CLIENT_ID?.trim() &&
+    env.GOOGLE_OAUTH_CLIENT_SECRET?.trim() &&
+    env.GOOGLE_OAUTH_REDIRECT_URI?.trim()
+  );
+  // Google Drive remains explicitly unavailable until an actual PKCE OAuth flow is implemented and verified.
   return {
     provider: "google_drive",
-    configured,
-    available: configured,
+    configured: false,
+    available: false,
+    credentialsPresent,
     scopes: ["https://www.googleapis.com/auth/drive.readonly"],
-    setupNote: configured
-      ? "OAuth credentials are configured; PKCE flow requires owner redirect verification."
-      : "Not configured. Set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in your server environment to enable read-only Google Drive imports.",
+    setupNote: credentialsPresent
+      ? "Unavailable — OAuth environment variables are present, but the PKCE OAuth callback/token flow is not yet implemented and verified in this build."
+      : "Unavailable — OAuth PKCE flow is not implemented in this build. Use CSV/JSON/TXT/MD/PDF uploads or HTTPS REST/MCP connections instead.",
   };
 }
 
@@ -177,6 +181,12 @@ export async function updateConnection(sessionId: string, id: string, input: z.i
   if (input.enabled !== undefined) data.enabled = input.enabled;
   if (input.authorizedForMissions !== undefined) data.authorizedForMissions = input.authorizedForMissions;
   if (input.permissions !== undefined) data.permissions = input.permissions;
+  if (input.allowedTools !== undefined) {
+    const baseMeta = existing.metadata && typeof existing.metadata === "object" && !Array.isArray(existing.metadata)
+      ? (existing.metadata as Record<string, unknown>)
+      : {};
+    data.metadata = { ...baseMeta, allowedTools: [...new Set(input.allowedTools)] } as Prisma.InputJsonValue;
+  }
   if (input.token === null) {
     data.encryptedToken = null;
     data.hasToken = false;
@@ -300,7 +310,17 @@ export async function executeAuthorizedConnectionRead(
 
     if (options?.toolName) {
       if (!conn.permissions.includes("call_readonly_tools")) throw new ApiError(403, "connection_permission_denied");
-      const output = await callMcpReadTool(url.href, options.toolName, options.toolArgs ?? {}, token);
+      const metaObj = conn.metadata && typeof conn.metadata === "object" && !Array.isArray(conn.metadata)
+        ? (conn.metadata as Record<string, unknown>)
+        : {};
+      const authorizedTools = Array.isArray(metaObj.allowedTools)
+        ? metaObj.allowedTools.filter((item): item is string => typeof item === "string")
+        : [];
+      if (!authorizedTools.includes(options.toolName)) {
+        await logActivity(sessionId, conn.id, "mcp", "tool_call", options.toolName, "denied", "Tool is not in explicit connection allowlist");
+        throw new ApiError(403, "tool_not_explicitly_authorized");
+      }
+      const output = await callMcpReadTool(url.href, options.toolName, options.toolArgs ?? {}, token, { authorizedTools });
       const text = output.text || JSON.stringify(output.structured ?? {}).slice(0, 24_000);
       await logActivity(sessionId, conn.id, "mcp", "tool_call", options.toolName, "success", `Read ${text.length} chars`);
       return { sourceName: `${conn.name}:${options.toolName}`, kind: "mcp", text };

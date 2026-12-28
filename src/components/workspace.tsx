@@ -80,6 +80,10 @@ const messages: Record<string, string> = {
   missing_context: "Attach a file, select a connected source, or try a starter template.",
   unsupported_action: "That external action is blocked by Meshmind policy. Rephrase as analysis, comparison, extraction, or read-only research.",
   connection_not_authorized: "One of the selected connections is disabled or not authorized for missions.",
+  connections_require_live_mode: "Deterministic mode cannot read selected external connections. Switch to Live Groq tools or import a file snapshot.",
+  tool_not_explicitly_authorized: "Authorize the specific read-only MCP tool inside Integrations before executing it.",
+  invalid_tool_arguments: "Remote MCP tool arguments failed JSON Schema validation.",
+  source_integrity_failed: "Source snapshot integrity verification failed.",
   server_error: "The server could not complete the request. Check the database connection and try again.",
 };
 

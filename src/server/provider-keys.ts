@@ -57,8 +57,13 @@ export async function getProviderKeyStatus(sessionId: string) {
   };
 }
 
-export async function resolveEffectiveGroq(sessionId: string): Promise<{ apiKey: string; model: SupportedGroqModel; source: "account" | "server" } | null> {
-  const saved = await db().userProviderKey.findUnique({
+import type { Prisma } from "../generated/prisma/client";
+
+export async function resolveEffectiveGroq(
+  sessionId: string,
+  client: Pick<Prisma.TransactionClient, "userProviderKey"> = db(),
+): Promise<{ apiKey: string; model: SupportedGroqModel; source: "account" | "server" } | null> {
+  const saved = await client.userProviderKey.findUnique({
     where: { sessionId },
     select: { encryptedKey: true, selectedModel: true },
   });

@@ -360,6 +360,7 @@ export function planMissionObjective(input: {
   deliverableFormat?: DeliverableFormat;
   documents: readonly MissionDocument[];
   connectionIds: readonly string[];
+  mode?: "fixture" | "live";
   approvalRequired?: boolean;
 }): { ok: true; plan: MissionPlan } | { ok: false; reason: string; clarification: string } {
   const disallowed = DISALLOWED_PATTERNS.find(item => item.regex.test(input.objective));
@@ -368,6 +369,15 @@ export function planMissionObjective(input: {
       ok: false,
       reason: "unsupported_action",
       clarification: `${disallowed.reason} Rephrase the mission as analysis, summarization, comparison, extraction, quality audit, or read-only research.`,
+    };
+  }
+
+  // Never allow deterministic fixture mode to silently skip explicitly selected external connections.
+  if (input.connectionIds.length > 0 && input.mode === "fixture") {
+    return {
+      ok: false,
+      reason: "connections_require_live_mode",
+      clarification: "Deterministic mode cannot skip selected external sources. Switch execution to Live Groq tools (configured in Settings) or remove the selected connections and upload a file snapshot instead.",
     };
   }
 
@@ -599,6 +609,15 @@ export type MissionArtifact = {
   summary: string;
   executionMode: "deterministic" | "groq_tools";
   model: string | null;
+  verificationBasis: "deterministic_facts_only";
+  verifiedFacts: string[];
+  llmSynthesis?: {
+    summary: string;
+    highlights: string[];
+    model: string;
+    status: "unverified_prose";
+    note: string;
+  };
   highlights: string[];
   metrics: { label: string; value: string; detail?: string }[];
   tables: ArtifactTable[];
@@ -647,6 +666,7 @@ export type MissionArtifact = {
   unverifiedNotes: string[];
   securityNotes: string[];
   sourceNames: string[];
+  sourceSnapshotDigest?: string;
   createdAt: string;
 };
 
@@ -1113,7 +1133,17 @@ export function executeDeterministicMission(
     if (quality.issues.length) highlights.push(`Quality note: ${quality.issues[0].issue} (${quality.issues[0].column}).`);
   } else if (primaryDoc) {
     const combinedText = documents.map(d => d.text ?? "").filter(Boolean).join("\n\n");
-    const sentences = summarizeSentences(combinedText, 6);
+    const sentences: string[] = [];
+    for (const doc of documents) {
+      if (!doc.text?.trim()) continue;
+      const perDoc = summarizeSentences(doc.text, Math.max(2, Math.ceil(6 / documents.length)));
+      for (const s of perDoc) {
+        if (sentences.length < 6) {
+          sentences.push(s);
+          recordCitation(doc.name, s);
+        }
+      }
+    }
     const ext = extractLines({ ...primaryDoc, text: combinedText });
     extracted = {
       dates: ext.dates,
@@ -1127,7 +1157,6 @@ export function executeDeterministicMission(
     };
     const words = combinedText.split(/\s+/).filter(Boolean).length;
     toolTrace.push({ tool: plan.missionType === "extract" ? "extract_structured" : "summarize_document", ok: true, summary: `Processed ${words} words across ${documents.length} source(s).` });
-    sentences.forEach(s => recordCitation(primaryDoc.name, s));
     summary = plan.missionType === "extract"
       ? `Extracted structured information from ${documents.length} document(s) (${words} words): ${ext.decisions.length} decision(s), ${ext.actionItems.length} action item(s), ${ext.risks.length} risk(s), ${ext.dates.length} date(s), and ${ext.percentages.length + ext.currencies.length} numeric figure(s).`
       : `Synthesized ${documents.length} document(s) (${words} words) into ${sentences.length} grounded highlight(s).`;
@@ -1159,6 +1188,8 @@ export function executeDeterministicMission(
     summary,
     executionMode: "deterministic",
     model: null,
+    verificationBasis: "deterministic_facts_only",
+    verifiedFacts: highlights.slice(0, 10),
     highlights: highlights.slice(0, 10),
     metrics: metrics.slice(0, 6),
     tables: tables.slice(0, 4),
@@ -1186,9 +1217,20 @@ export type MissionVerification = {
   pass: boolean;
   verifiedClaims: number;
   unverifiedClaims: number;
+  unverifiedProseCount: number;
+  proseStatus: "none" | "unverified_prose_excluded";
   checks: { field: string; label: string; pass: boolean; detail?: string }[];
   securityNotes: string[];
 };
+
+export function normalizeForQuoteCheck(input: string): string {
+  return input
+    .replace(/\r\n/g, "\n")
+    .replace(/^[-*#]+\s*/gm, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
 
 export function verifyMissionArtifact(
   plan: MissionPlan,
@@ -1200,84 +1242,245 @@ export function verifyMissionArtifact(
   const checks: MissionVerification["checks"] = [];
   let verifiedClaims = 0;
   let unverifiedClaims = 0;
-  const corpus = documents.map(d => (d.text ?? "").toLowerCase().replace(/\s+/g, " ")).join(" ");
+  const unverifiedProseCount = artifact.llmSynthesis
+    ? 1 + artifact.llmSynthesis.highlights.length
+    : 0;
+  const proseStatus: MissionVerification["proseStatus"] = artifact.llmSynthesis
+    ? "unverified_prose_excluded"
+    : "none";
 
   checks.push({
     field: "artifact_schema",
-    label: "Deliverable structure and summary present",
-    pass: artifact.summary.trim().length >= 10 && Array.isArray(artifact.metrics) && Array.isArray(artifact.highlights),
+    label: "Deliverable structure and deterministic summary present",
+    pass:
+      artifact.verificationBasis === "deterministic_facts_only" &&
+      artifact.summary.trim().length >= 10 &&
+      Array.isArray(artifact.metrics) &&
+      Array.isArray(artifact.highlights) &&
+      Array.isArray(artifact.verifiedFacts),
   });
 
   checks.push({
     field: "source_grounding",
     label: "Mission bound to declared source snapshot(s)",
-    pass: artifact.sourceNames.length > 0 && artifact.sourceNames.every(name => documents.some(d => d.name === name)),
+    pass:
+      documents.length > 0 &&
+      artifact.sourceNames.length > 0 &&
+      artifact.sourceNames.every(name => documents.some(d => d.name === name)),
+    detail: documents.length > 0 ? `${artifact.sourceNames.length} source snapshot(s) verified` : "No input or fetched connection snapshot available",
   });
 
   const tabularDoc = documents.find(d => d.rows?.length);
 
-  if (plan.missionType === "attendance" && tabularDoc && artifact.attendance) {
-    const rows = extractAttendanceRows(tabularDoc);
-    if (rows) {
+  // ---------------------------------------------------------------------------
+  // Mandatory mission-specific result fields — omissions MUST fail verification!
+  // ---------------------------------------------------------------------------
+  if (plan.missionType === "attendance") {
+    const rows = tabularDoc ? extractAttendanceRows(tabularDoc) : null;
+    if (!rows || !artifact.attendance) {
+      checks.push({
+        field: "attendance_required_fields",
+        label: "Attendance report and valid source rows present",
+        pass: false,
+        detail: !rows ? "Attendance source schema missing or invalid" : "Mandatory attendance result object missing",
+      });
+      unverifiedClaims++;
+    } else {
       const checked = verifyAttendance(rows, artifact.attendance, threshold, depth);
       for (const c of checked.checks) {
         checks.push({ field: `attendance_${c.field}`, label: `Attendance check: ${c.field}`, pass: c.pass });
         if (c.pass) verifiedClaims++; else unverifiedClaims++;
       }
-    } else {
-      checks.push({ field: "attendance_source", label: "Attendance source schema valid", pass: false });
-      unverifiedClaims++;
     }
+  } else if (plan.missionType === "data_analysis") {
+    if (!tabularDoc?.rows?.length) {
+      checks.push({ field: "data_analysis_source", label: "Tabular dataset snapshot present", pass: false });
+      unverifiedClaims++;
+    } else {
+      const expectedStats = computeColumnStats(tabularDoc);
+      const hasStats = Array.isArray(artifact.columnStats) && (expectedStats.length === 0 || artifact.columnStats.length > 0);
+      let statsOk = hasStats && artifact.columnStats!.length === expectedStats.length;
+      if (statsOk) {
+        for (const exp of expectedStats) {
+          const act = artifact.columnStats!.find(s => s.column === exp.column);
+          if (
+            !act ||
+            Math.abs(act.sum - exp.sum) > 0.05 ||
+            Math.abs(act.mean - exp.mean) > 0.05 ||
+            Math.abs(act.median - exp.median) > 0.05 ||
+            act.min !== exp.min ||
+            act.max !== exp.max ||
+            act.missing !== exp.missing ||
+            act.outliers !== exp.outliers ||
+            act.count !== exp.count
+          ) {
+            statsOk = false;
+          }
+        }
+      }
+      checks.push({
+        field: "numeric_recalculation",
+        label: "Mandatory column stats present and independently recalculated",
+        pass: statsOk,
+        detail: statsOk ? `${expectedStats.length} numeric column(s) matched exact recomputation` : "Missing or mismatched column statistics",
+      });
+      if (statsOk) verifiedClaims += Math.max(1, expectedStats.length); else unverifiedClaims++;
+
+      const expectedQ = detectQualityIssues(tabularDoc);
+      const qOk = artifact.qualityScore === expectedQ.score && Array.isArray(artifact.qualityIssues) && artifact.qualityIssues.length === expectedQ.issues.length;
+      checks.push({
+        field: "quality_score_recalc",
+        label: "Mandatory data quality score independently reproduced",
+        pass: qOk,
+        detail: `Expected ${expectedQ.score}/100 (${expectedQ.issues.length} issue(s))`,
+      });
+      if (qOk) verifiedClaims++; else unverifiedClaims++;
+    }
+  } else if (plan.missionType === "data_quality") {
+    if (!tabularDoc) {
+      checks.push({ field: "data_quality_source", label: "Tabular dataset snapshot present", pass: false });
+      unverifiedClaims++;
+    } else {
+      const expected = detectQualityIssues(tabularDoc);
+      const ok = artifact.qualityScore === expected.score && Array.isArray(artifact.qualityIssues) && artifact.qualityIssues.length === expected.issues.length;
+      checks.push({
+        field: "quality_score_recalc",
+        label: "Mandatory quality score and issue list reproduced",
+        pass: ok,
+        detail: `Expected ${expected.score}/100 (${expected.issues.length} issue(s)), received ${artifact.qualityScore ?? "missing"}`,
+      });
+      if (ok) verifiedClaims++; else unverifiedClaims++;
+    }
+  } else if (plan.missionType === "what_if") {
+    if (!tabularDoc?.rows?.length || !artifact.whatIf) {
+      checks.push({
+        field: "what_if_required_fields",
+        label: "What-if scenario projection object present",
+        pass: false,
+        detail: "Mandatory whatIf result missing",
+      });
+      unverifiedClaims++;
+    } else {
+      const stats = computeColumnStats(tabularDoc);
+      const target = stats.find(s => s.column === artifact.whatIf!.column);
+      const expectedTotal = target ? round2(target.sum * (1 + artifact.whatIf.percentDelta / 100)) : NaN;
+      const expectedMean = target ? round2(target.mean * (1 + artifact.whatIf.percentDelta / 100)) : NaN;
+      const expectedDelta = target ? round2(expectedTotal - target.sum) : NaN;
+      const ok =
+        !!target &&
+        Math.abs(artifact.whatIf.baselineTotal - target.sum) <= 0.05 &&
+        Math.abs(artifact.whatIf.baselineMean - target.mean) <= 0.05 &&
+        Math.abs(artifact.whatIf.proposedTotal - expectedTotal) <= 0.1 &&
+        Math.abs(artifact.whatIf.proposedMean - expectedMean) <= 0.1 &&
+        Math.abs(artifact.whatIf.deltaTotal - expectedDelta) <= 0.1;
+      checks.push({
+        field: "what_if_math",
+        label: "What-if scenario baseline, projection, mean, and delta verified",
+        pass: ok,
+      });
+      if (ok) verifiedClaims++; else unverifiedClaims++;
+    }
+  } else if (plan.missionType === "compare") {
+    if (documents.length < 2 || !artifact.comparison) {
+      checks.push({
+        field: "comparison_required_fields",
+        label: "Mandatory comparison result object present",
+        pass: false,
+        detail: documents.length < 2 ? "Two input documents required" : "Mandatory comparison object missing",
+      });
+      unverifiedClaims++;
+    } else {
+      const expectedCmp = runDeterministicTool("compare_inputs", {}, documents) as NonNullable<MissionArtifact["comparison"]>;
+      const act = artifact.comparison;
+      const ok =
+        act.leftName === expectedCmp.leftName &&
+        act.rightName === expectedCmp.rightName &&
+        act.kind === expectedCmp.kind &&
+        Math.abs(act.similarityPct - expectedCmp.similarityPct) <= 0.05 &&
+        JSON.stringify(act.sharedTerms) === JSON.stringify(expectedCmp.sharedTerms) &&
+        JSON.stringify(act.onlyInLeft) === JSON.stringify(expectedCmp.onlyInLeft) &&
+        JSON.stringify(act.onlyInRight) === JSON.stringify(expectedCmp.onlyInRight);
+      checks.push({
+        field: "comparison_recalc",
+        label: "Independent comparison overlap and unique items verified",
+        pass: ok,
+        detail: ok ? `${expectedCmp.similarityPct}% overlap matched` : "Submitted comparison differs from source recomputation",
+      });
+      if (ok) verifiedClaims++; else unverifiedClaims++;
+    }
+  } else if (plan.missionType === "extract") {
+    if (!artifact.extracted) {
+      checks.push({
+        field: "extract_required_fields",
+        label: "Mandatory structured extraction object present",
+        pass: false,
+        detail: "Mandatory extracted fields missing",
+      });
+      unverifiedClaims++;
+    } else {
+      const normalizedAll = documents.map(d => normalizeForQuoteCheck(d.text ?? "")).join("\n");
+      const allExtracted = [
+        ...artifact.extracted.dates,
+        ...artifact.extracted.percentages,
+        ...artifact.extracted.currencies,
+        ...artifact.extracted.contacts,
+        ...artifact.extracted.headings,
+        ...artifact.extracted.actionItems,
+        ...artifact.extracted.decisions,
+        ...artifact.extracted.risks,
+      ];
+      let matched = 0;
+      for (const item of allExtracted) {
+        const needle = normalizeForQuoteCheck(item);
+        if (needle.length > 0 && normalizedAll.includes(needle)) {
+          matched++;
+          verifiedClaims++;
+        } else {
+          unverifiedClaims++;
+        }
+      }
+      checks.push({
+        field: "extraction_grounding",
+        label: "Every extracted fact verified verbatim in source documents",
+        pass: matched === allExtracted.length,
+        detail: `${matched}/${allExtracted.length} extracted item(s) matched source text`,
+      });
+    }
+  } else if ((plan.missionType === "summarize" || plan.missionType === "research") && documents.some(d => (d.text?.trim().length ?? 0) >= 24)) {
+    const hasCites = artifact.citations.length > 0;
+    checks.push({
+      field: "summary_citations_present",
+      label: "Summary/research deliverable includes attributed source citations",
+      pass: hasCites,
+      detail: hasCites ? `${artifact.citations.length} citation(s) provided` : "Mandatory citations missing",
+    });
+    if (!hasCites) unverifiedClaims++;
   }
 
-  if (artifact.columnStats && tabularDoc?.rows?.length) {
+  // Additional recomputation if optional numeric fields were attached outside primary missionType
+  if (plan.missionType !== "data_analysis" && artifact.columnStats && tabularDoc?.rows?.length) {
     const expected = computeColumnStats(tabularDoc);
     let statsOk = expected.length === artifact.columnStats.length;
     for (const exp of expected) {
       const act = artifact.columnStats.find(s => s.column === exp.column);
-      if (!act || Math.abs(act.sum - exp.sum) > 0.05 || Math.abs(act.mean - exp.mean) > 0.05 || act.count !== exp.count) {
-        statsOk = false;
-      }
+      if (!act || Math.abs(act.sum - exp.sum) > 0.05 || Math.abs(act.mean - exp.mean) > 0.05 || act.count !== exp.count) statsOk = false;
     }
-    checks.push({
-      field: "numeric_recalculation",
-      label: "Independent recalculation of sums, means, and counts",
-      pass: statsOk,
-      detail: statsOk ? `${expected.length} numeric column(s) matched exact recomputation` : "Mismatch between submitted and independently computed stats",
-    });
+    checks.push({ field: "numeric_recalculation", label: "Optional column stats verified", pass: statsOk });
     if (statsOk) verifiedClaims += expected.length; else unverifiedClaims++;
   }
 
-  if (artifact.whatIf && tabularDoc?.rows?.length) {
-    const stats = computeColumnStats(tabularDoc);
-    const target = stats.find(s => s.column === artifact.whatIf!.column);
-    const expectedTotal = target ? round2(target.sum * (1 + artifact.whatIf.percentDelta / 100)) : NaN;
-    const ok = !!target && Math.abs(artifact.whatIf.proposedTotal - expectedTotal) <= 0.1;
-    checks.push({
-      field: "what_if_math",
-      label: "What-if scenario arithmetic verified",
-      pass: ok,
-    });
-    if (ok) verifiedClaims++; else unverifiedClaims++;
-  }
-
-  if (artifact.qualityScore !== undefined && tabularDoc) {
-    const expected = detectQualityIssues(tabularDoc);
-    const ok = expected.score === artifact.qualityScore;
-    checks.push({
-      field: "quality_score_recalc",
-      label: "Data quality score independently reproduced",
-      pass: ok,
-      detail: `Expected ${expected.score}/100, got ${artifact.qualityScore}/100`,
-    });
-    if (ok) verifiedClaims++; else unverifiedClaims++;
-  }
-
-  if (artifact.citations.length > 0 && corpus.length > 0) {
+  // ---------------------------------------------------------------------------
+  // Strict full-quote citation verification against the SPECIFIC attributed source
+  // (No 80-char truncation! No cross-document combined corpus match!)
+  // ---------------------------------------------------------------------------
+  if (artifact.citations.length > 0) {
     let matched = 0;
     for (const c of artifact.citations) {
-      const needle = c.quote.toLowerCase().replace(/^[-*#]+\s*/, "").replace(/\s+/g, " ").trim().slice(0, 80);
-      if (needle.length >= 6 && corpus.includes(needle)) {
+      const attributedDoc = documents.find(d => d.name === c.source || d.id === c.source);
+      const sourceText = attributedDoc ? normalizeForQuoteCheck(attributedDoc.text ?? "") : "";
+      const fullNeedle = normalizeForQuoteCheck(c.quote);
+      const isMatch = !!attributedDoc && fullNeedle.length >= 6 && sourceText.includes(fullNeedle);
+      if (isMatch) {
         matched++;
         verifiedClaims++;
       } else {
@@ -1286,11 +1489,21 @@ export function verifyMissionArtifact(
     }
     checks.push({
       field: "citation_verification",
-      label: "Cited quotes matched against source text",
+      label: "Complete quotations matched verbatim against their attributed source",
       pass: matched === artifact.citations.length,
-      detail: `${matched}/${artifact.citations.length} quote(s) confirmed verbatim in source`,
+      detail: `${matched}/${artifact.citations.length} complete quote(s) confirmed inside exact attributed source`,
     });
   }
+
+  // Never allow unsupported prose with zero verified deterministic claims to earn credit.
+  checks.push({
+    field: "verified_evidence_minimum",
+    label: "At least one deterministic claim or citation verified (LLM prose excluded)",
+    pass: verifiedClaims > 0,
+    detail: artifact.llmSynthesis
+      ? `${verifiedClaims} verified deterministic claim(s); LLM synthesis marked unverified_prose (excluded from credit)`
+      : `${verifiedClaims} verified deterministic claim(s)`,
+  });
 
   if (depth === "thorough") {
     checks.push({
@@ -1310,6 +1523,8 @@ export function verifyMissionArtifact(
     pass: checks.every(c => c.pass),
     verifiedClaims,
     unverifiedClaims,
+    unverifiedProseCount,
+    proseStatus,
     checks,
     securityNotes: [...new Set([...plan.warnings, ...artifact.securityNotes])],
   };

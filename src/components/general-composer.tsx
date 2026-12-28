@@ -248,6 +248,14 @@ export function GeneralComposer({
       setError("Describe what you would like your agents to accomplish.");
       return;
     }
+    if (selectedConns.length > 0 && runMode !== "live") {
+      setError(
+        live.enabled
+          ? "Selected external connections require Live Groq tools mode. Switch Execution to Live Groq tools, or uncheck the connections and upload a file snapshot."
+          : "Deterministic mode cannot read selected external connections. Add a Groq API key in Settings to use Live Groq tools, or import the data as a file snapshot.",
+      );
+      return;
+    }
     const useLive = runMode === "live";
     if (useLive && !window.confirm("Send the objective and sanitized input summaries to Groq for tool-calling execution? No saved credentials or tokens are ever shared with the model.")) {
       return;
@@ -362,6 +370,11 @@ export function GeneralComposer({
               <span>{conn.name} ({conn.kind.toUpperCase()})</span>
             </label>
           ))}
+          {selectedConns.length > 0 && runMode === "fixture" && (
+            <span className="muted" style={{ color: "#e5a445" }}>
+              External sources require <strong>Live Groq tools</strong> execution mode.
+            </span>
+          )}
         </div>
       )}
 

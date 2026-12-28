@@ -19,6 +19,7 @@ type Connection = {
   metadata: {
     serverName?: string | null;
     capabilities?: string[];
+    allowedTools?: string[];
     tools?: { name: string; description: string; readOnlyDeclared: boolean; hasRequiredArgs: boolean }[];
     resources?: { uri: string; name: string; description: string }[];
     prompts?: { name: string; description: string }[];
@@ -299,17 +300,36 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
 
                   {conn.metadata?.tools && conn.metadata.tools.length > 0 && (
                     <details>
-                      <summary>Discovered tools ({conn.metadata.tools.length})</summary>
+                      <summary>Discovered tools ({conn.metadata.tools.length}) — explicit authorization required</summary>
                       <ul className="result-checks">
-                        {conn.metadata.tools.map(tool => (
-                          <li key={tool.name}>
-                            <code>{tool.name}</code>
-                            <span className="muted">
-                              {tool.readOnlyDeclared ? "declared read-only" : "blocked (non-readonly)"}
-                              {tool.description ? ` — ${tool.description}` : ""}
-                            </span>
-                          </li>
-                        ))}
+                        {conn.metadata.tools.map(tool => {
+                          const currentAllowed = conn.metadata?.allowedTools ?? [];
+                          const isAllowed = currentAllowed.includes(tool.name);
+                          return (
+                            <li key={tool.name}>
+                              <label className="inline-check">
+                                <input
+                                  type="checkbox"
+                                  disabled={busy || !tool.readOnlyDeclared}
+                                  checked={isAllowed}
+                                  onChange={() => {
+                                    const next = isAllowed
+                                      ? currentAllowed.filter(n => n !== tool.name)
+                                      : [...currentAllowed, tool.name];
+                                    void patchConnection(conn.id, { allowedTools: next }, `Updated explicit tool allowlist (${next.length} allowed).`);
+                                  }}
+                                />
+                                <code>{tool.name}</code>
+                              </label>
+                              <span className="muted">
+                                {tool.readOnlyDeclared
+                                  ? (isAllowed ? "explicitly authorized" : "not authorized (unchecked)")
+                                  : "blocked (non-readonly)"}
+                                {tool.description ? ` — ${tool.description}` : ""}
+                              </span>
+                            </li>
+                          );
+                        })}
                       </ul>
                     </details>
                   )}
@@ -369,7 +389,7 @@ export function ConnectionsManager({ onChanged }: { onChanged?: (connections: Co
               <div className="connection-item-head">
                 <strong>Google Drive (Read-only OAuth)</strong>
                 <span className={provider.available ? "success" : "muted"}>
-                  {provider.available ? "Configured" : "Setup required"}
+                  {provider.available ? "Available" : "Unavailable"}
                 </span>
               </div>
               <p className="muted">{provider.setupNote}</p>

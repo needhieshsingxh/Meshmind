@@ -41,4 +41,9 @@ npm run test:backend
 npm run test:integrations
 node --import tsx scripts/smoke-product.ts
 node --import tsx scripts/smoke-general.ts
+kill "$APPPID" 2>/dev/null || true
+wait "$APPPID" 2>/dev/null || true
+APPPID=''
+sleep 1
+node --import tsx --conditions=react-server scripts/smoke-leases.ts
 

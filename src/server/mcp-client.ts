@@ -2,9 +2,37 @@ import "server-only";
 import { request as httpsRequest } from "node:https";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
 import { publicEndpoint } from "@/domain/customer-connectors";
 import { pinnedAddress } from "./customer-connectors";
 import { ApiError } from "./config";
+
+const schemaValidator = new AjvJsonSchemaValidator();
+const BLOCKED_TOOL_NAME_PATTERN = /(?:delete|remove|drop|send|email|post|publish|pay|spend|exec|shell|sql|write|update|create|mutate|modify|transfer|invoke)/i;
+
+export function validateRemoteToolArgs(inputSchema: unknown, toolArgs: Record<string, unknown>): { ok: true } | { ok: false; error: string } {
+  if (!inputSchema || typeof inputSchema !== "object" || Array.isArray(inputSchema)) {
+    return { ok: false, error: "Remote tool inputSchema is missing or invalid." };
+  }
+  const schemaObj = inputSchema as Record<string, unknown>;
+  if (schemaObj.type !== "object") {
+    return { ok: false, error: "Remote tool inputSchema must declare type 'object'." };
+  }
+  // Enforce fail-closed strictness: reject unexpected keys if schema doesn't declare additionalProperties: true.
+  const normalizedSchema = schemaObj.additionalProperties === undefined
+    ? { ...schemaObj, additionalProperties: false }
+    : schemaObj;
+  try {
+    const validate = schemaValidator.getValidator<Record<string, unknown>>(normalizedSchema as Parameters<typeof schemaValidator.getValidator>[0]);
+    const result = validate(toolArgs);
+    if (!result.valid) {
+      return { ok: false, error: result.errorMessage ?? "Arguments failed tool JSON Schema validation." };
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false, error: "Remote tool JSON Schema could not be compiled safely." };
+  }
+}
 
 const MAX_RESPONSE_BYTES = 131_072; // 128 KB cap
 const REQUEST_TIMEOUT_MS = 8_000;
@@ -216,12 +244,20 @@ export async function callMcpReadTool(
   toolArgs: Record<string, unknown>,
   bearerToken?: string,
   options?: {
+    authorizedTools?: readonly string[];
     resolver?: (host: string) => Promise<string[]>;
     fetchFactory?: (pinnedIp: string, origin: string, token?: string) => typeof fetch;
   },
 ): Promise<{ text: string; structured?: unknown }> {
   if (!/^[A-Za-z0-9_.-]{1,128}$/.test(toolName)) {
     throw new ApiError(400, "invalid_tool_name");
+  }
+  // Explicit per-tool authorization is REQUIRED — never rely on readOnlyHint alone!
+  if (!options?.authorizedTools?.includes(toolName)) {
+    throw new ApiError(403, "tool_not_explicitly_authorized");
+  }
+  if (BLOCKED_TOOL_NAME_PATTERN.test(toolName)) {
+    throw new ApiError(403, "tool_not_authorized_readonly");
   }
   const url = publicEndpoint(endpointUrl);
   if (!url) throw new ApiError(400, "invalid_public_https_endpoint");
@@ -240,9 +276,13 @@ export async function callMcpReadTool(
     const listed = await client.listTools();
     const match = listed.tools.find(t => t.name === toolName);
     if (!match) throw new ApiError(404, "tool_not_found");
-    // Enforce declared read-only gate AND block destructive-named tools regardless of annotation.
-    if (match.annotations?.readOnlyHint !== true || /(?:delete|remove|drop|send|email|post|publish|pay|spend|exec|shell|sql|write|update|create)/i.test(toolName)) {
+    // readOnlyHint is an untrusted minimum hint — required IN ADDITION to explicit allowlist + name guard.
+    if (match.annotations?.readOnlyHint !== true) {
       throw new ApiError(403, "tool_not_authorized_readonly");
+    }
+    const argCheck = validateRemoteToolArgs(match.inputSchema, toolArgs);
+    if (!argCheck.ok) {
+      throw new ApiError(400, "invalid_tool_arguments");
     }
     const result = await client.callTool({ name: toolName, arguments: toolArgs });
     if (result.isError) throw new ApiError(502, "remote_tool_error");

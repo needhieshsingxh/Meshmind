@@ -190,10 +190,24 @@ export function MissionResult({ run, onQaAdded }: { run: Run; onQaAdded?: (updat
 
       {artifact.highlights.length > 0 && (
         <div className="result-block">
-          <h3>{t("Key findings", "मुख्य निष्कर्ष")}</h3>
+          <h3>{t("Verified deterministic findings", "सत्यापित निश्चयात्मक निष्कर्ष")}</h3>
           <ul className="result-bullets">
             {artifact.highlights.map((h, i) => <li key={i}>{h}</li>)}
           </ul>
+        </div>
+      )}
+
+      {artifact.llmSynthesis && (
+        <div className="panel-card" style={{ marginTop: 14, borderLeft: "3px solid #e5a445" }}>
+          <span className="pill-label" style={{ color: "#e5a445" }}>
+            Unverified AI synthesis · {artifact.llmSynthesis.model} (excluded from verification & reputation credit)
+          </span>
+          <p style={{ marginTop: 6 }}>{artifact.llmSynthesis.summary}</p>
+          {artifact.llmSynthesis.highlights.length > 0 && (
+            <ul className="result-bullets" style={{ marginTop: 8 }}>
+              {artifact.llmSynthesis.highlights.map((h, i) => <li key={i}>{h}</li>)}
+            </ul>
+          )}
         </div>
       )}
 
